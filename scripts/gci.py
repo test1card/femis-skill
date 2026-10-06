@@ -149,6 +149,20 @@ def _verdict(res):
 
 
 def main(argv):
+    """CLI. Без флагов ведёт себя как раньше (всегда код 0 при успешном расчёте).
+
+    Флаги делают гейт машиночитаемым:
+      --json    печатать результат как JSON (для сборочных линий и агентов)
+      --strict  вернуть код 1, если вердикт НЕ PASS (годно для CI-гейта)
+
+    Пробел, из-за которого это добавлено: скрипт печатал REJECT, но выходил
+    с кодом 0, поэтому сборка не могла отличить провал от успеха.
+    """
+    argv = list(argv)
+    as_json = "--json" in argv
+    strict = "--strict" in argv
+    argv = [a for a in argv if a not in ("--json", "--strict")]
+
     if len(argv) != 6:
         print(__doc__)
         return 2
@@ -158,6 +172,19 @@ def main(argv):
     except ValueError as e:
         print(f"error: {e}")
         return 2
+
+    verdict = _verdict(res)
+    status = verdict.split()[0]          # PASS | MARGINAL | FAIL | REJECT
+
+    if as_json:
+        import json
+        payload = dict(res)
+        payload["status"] = status
+        payload["verdict"] = verdict
+        payload["passed"] = status == "PASS"
+        print(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
+        return 1 if (strict and status != "PASS") else 0
+
     print(f"refinement ratios     = r21 {res['r21']:.3f}, r32 {res['r32']:.3f}")
     print(f"convergence ratio R   = {res['convergence_ratio_R']:.3f}  (0<R<1 converging)")
     print(f"observed order p      = {res['observed_order_p']:.3f}"
@@ -167,8 +194,8 @@ def main(argv):
     print(f"GCI_coarse            = {res['gci_coarse_pct']:.3f} %")
     print(f"asymptotic ratio      = {res['asymptotic_ratio']:.4f}  (want ~1.0)")
     print(f"QoI change (fine pair)= {res['qoi_change_21_pct']:.3f} %")
-    print(f"verdict               = {_verdict(res)}")
-    return 0
+    print(f"verdict               = {verdict}")
+    return 1 if (strict and status != "PASS") else 0
 
 
 if __name__ == "__main__":
