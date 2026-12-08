@@ -25,7 +25,7 @@ This file records the owner-bound publishing steps; the remaining unchecked item
 - [x] Tagged `v1.0.0`, `v1.0.1`, and `v1.0.2` so analyses can pin fixed methodology revisions.
 
 ## 4. Final gate
-- [x] Local release gate green on 2026-06-29: `pytest`, evals, provenance coverage, script smoke-tests,
+- [x] Local release gate green on 2026-06-29: `pytest`, evals, provenance coverage, script self-tests,
       `actionlint`, YAML parsing, **internal**-link & banned-domain check, placeholder/cache scan,
       cache scan, and `claude plugin validate`.
 - [x] GitHub CI green for the `main` push and `v1.0.2` tag.

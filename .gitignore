@@ -51,11 +51,7 @@ Thumbs.db
 
 # Run outputs (keep manifest templates, not instance outputs)
 run_manifest.json
-runs_index.csv
 qoi.csv
-checks.md
-assumptions.md
-failure_triage.md
 
 # Misc temp
 *.tmp

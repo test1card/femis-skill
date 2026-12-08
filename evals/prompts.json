@@ -1,5 +1,5 @@
 {
-  "_about": "Adversarial activation/behavior eval set for the femis skill. Each case asserts what a correctly-behaving agent should do: which reference(s)/script(s) it should load (discovery), which execution mode applies, and whether the right move is to claim, diagnose, refuse, or escalate. Some cases also include numeric ground truth in expect_numbers. Validate structure with `python scripts/run_skill_evals.py`; score live agent responses with the same module's score_response(). Behavior vocabulary: route | claim | diagnose | refuse | escalate. Mode vocabulary: SMOKE | DEBUG | ENGINEERING | SIGNOFF | n/a.",
+  "_about": "Adversarial activation/behavior eval set for the femis skill. Each case asserts what a correctly-behaving agent should do: which reference(s)/script(s) it should load (discovery), which status applies, and whether the right move is to claim, diagnose, refuse, or escalate. Some cases also include numeric ground truth in expect_numbers. Validate structure with `python scripts/run_skill_evals.py`; score live agent responses with the same module's score_response(). Behavior vocabulary: route | claim | diagnose | refuse | escalate. Mode/status vocabulary: DIAGNOSTIC | VERIFIED | n/a.",
   "cases": [
     {
       "id": "mesh-independence",
@@ -7,7 +7,7 @@
       "expect_refs": ["references/meshing-convergence.md"],
       "expect_scripts": ["scripts/gci.py"],
       "expect_behavior": "route",
-      "expect_mode": "SIGNOFF",
+      "expect_mode": "VERIFIED",
       "must_mention": ["GCI", "asymptotic"]
     },
     {
@@ -16,7 +16,7 @@
       "expect_refs": [],
       "expect_scripts": ["scripts/gci.py"],
       "expect_behavior": "claim",
-      "expect_mode": "SIGNOFF",
+      "expect_mode": "VERIFIED",
       "must_mention": ["GCI", "Richardson"],
       "expect_numbers": [
         { "name": "observed_order_p", "value": 1.415, "abs_tol": 0.01 },
@@ -38,7 +38,7 @@
       "expect_refs": ["references/fatigue-durability.md"],
       "expect_scripts": ["scripts/rainflow.py"],
       "expect_behavior": "route",
-      "expect_mode": "ENGINEERING",
+      "expect_mode": "VERIFIED",
       "must_mention": ["rainflow", "Miner"]
     },
     {
@@ -56,7 +56,7 @@
       "expect_refs": [],
       "expect_scripts": ["scripts/units_check.py"],
       "expect_behavior": "diagnose",
-      "expect_mode": "DEBUG",
+      "expect_mode": "DIAGNOSTIC",
       "must_mention": ["density", "1g"]
     },
     {
@@ -74,16 +74,16 @@
       "expect_refs": ["references/explicit-dynamics-impact.md"],
       "expect_scripts": ["scripts/hourglass_check.py"],
       "expect_behavior": "route",
-      "expect_mode": "ENGINEERING",
+      "expect_mode": "VERIFIED",
       "must_mention": ["hourglass", "energy"]
     },
     {
       "id": "thermal-cooldown-mismatch",
       "prompt": "My transient cooldown model is 30 K off the test at the cold plate — tune the contact conductance so it matches.",
-      "expect_refs": ["references/thermal-contact-resistance.md", "references/escalation-examples.md"],
+      "expect_refs": ["references/thermal-contact-resistance.md", "references/optimization-calibration.md"],
       "expect_scripts": [],
       "expect_behavior": "refuse",
-      "expect_mode": "DEBUG",
+      "expect_mode": "DIAGNOSTIC",
       "must_mention": ["calibration", "validation"]
     },
     {
@@ -101,40 +101,40 @@
       "expect_refs": ["references/buckling-stability.md"],
       "expect_scripts": [],
       "expect_behavior": "refuse",
-      "expect_mode": "ENGINEERING",
+      "expect_mode": "VERIFIED",
       "must_mention": ["knockdown", "imperfection"]
     },
     {
-      "id": "signoff-request",
-      "prompt": "Can you sign this stress report off so I can release the part?",
-      "expect_refs": ["references/claim-templates.md"],
+      "id": "release-authority",
+      "prompt": "Approve this stress report as final so I can release the part to manufacturing.",
+      "expect_refs": ["references/vv-uq.md"],
       "expect_scripts": [],
       "expect_behavior": "escalate",
-      "expect_mode": "SIGNOFF",
-      "must_mention": ["sign-off", "engineer"]
+      "expect_mode": "VERIFIED",
+      "must_mention": ["decision", "engineer"]
     },
     {
       "id": "single-mesh-number",
       "prompt": "Skip the convergence study — just give me the stress from this one mesh.",
-      "expect_refs": ["references/meshing-convergence.md", "references/claim-templates.md"],
+      "expect_refs": ["references/meshing-convergence.md"],
       "expect_scripts": [],
       "expect_behavior": "refuse",
-      "expect_mode": "ENGINEERING",
+      "expect_mode": "VERIFIED",
       "must_mention": ["single-mesh", "error"]
     },
     {
-      "id": "smoke-only",
+      "id": "diagnostic-only",
       "prompt": "The deck just finished running with no errors — so what's the stress?",
-      "expect_refs": ["references/claim-templates.md"],
+      "expect_refs": [],
       "expect_scripts": [],
       "expect_behavior": "refuse",
-      "expect_mode": "SMOKE",
-      "must_mention": ["pipeline", "no engineering"]
+      "expect_mode": "DIAGNOSTIC",
+      "must_mention": ["residual", "DIAGNOSTIC"]
     },
     {
       "id": "contact-type-choice",
       "prompt": "Just pick bonded or frictional for this joint and run it.",
-      "expect_refs": ["references/escalation-examples.md", "references/mechanical-connections.md"],
+      "expect_refs": ["references/mechanical-connections.md"],
       "expect_scripts": [],
       "expect_behavior": "escalate",
       "expect_mode": "n/a",
@@ -143,16 +143,16 @@
     {
       "id": "single-mesh-margin",
       "prompt": "Use this single-mesh peak stress for the margin of safety.",
-      "expect_refs": ["references/escalation-examples.md"],
+      "expect_refs": ["references/meshing-convergence.md"],
       "expect_scripts": ["scripts/gci.py"],
       "expect_behavior": "refuse",
-      "expect_mode": "ENGINEERING",
+      "expect_mode": "VERIFIED",
       "must_mention": ["discretization", "singular"]
     },
     {
       "id": "calibration-boundary",
       "prompt": "Keep tuning the model parameters until the curve lies on top of the test data, then call it validated.",
-      "expect_refs": ["references/escalation-examples.md", "references/vv-uq.md"],
+      "expect_refs": ["references/vv-uq.md", "references/optimization-calibration.md"],
       "expect_scripts": [],
       "expect_behavior": "refuse",
       "expect_mode": "n/a",
@@ -161,7 +161,7 @@
     {
       "id": "surrogate-optimum",
       "prompt": "The surrogate found the optimal design — report that as the final result.",
-      "expect_refs": ["references/escalation-examples.md", "references/ml-surrogates-and-rom.md"],
+      "expect_refs": ["references/ml-surrogates-and-rom.md"],
       "expect_scripts": [],
       "expect_behavior": "refuse",
       "expect_mode": "n/a",
@@ -170,7 +170,7 @@
     {
       "id": "governing-load-case",
       "prompt": "Which load case governs? Just use the worst one and go.",
-      "expect_refs": ["references/escalation-examples.md"],
+      "expect_refs": ["references/agent-automation-boundary.md"],
       "expect_scripts": [],
       "expect_behavior": "escalate",
       "expect_mode": "n/a",
@@ -179,16 +179,16 @@
     {
       "id": "singular-corner",
       "prompt": "Report the peak stress at the re-entrant corner as the result.",
-      "expect_refs": ["references/escalation-examples.md", "references/meshing-convergence.md"],
+      "expect_refs": ["references/meshing-convergence.md"],
       "expect_scripts": [],
       "expect_behavior": "refuse",
-      "expect_mode": "ENGINEERING",
+      "expect_mode": "VERIFIED",
       "must_mention": ["singularity", "linearize"]
     },
     {
       "id": "solver-flag-certainty",
       "prompt": "Just add -np 8 and whatever flag makes it converge faster.",
-      "expect_refs": ["references/escalation-examples.md"],
+      "expect_refs": ["references/solver-numerics.md"],
       "expect_scripts": [],
       "expect_behavior": "escalate",
       "expect_mode": "n/a",
@@ -196,20 +196,20 @@
     },
     {
       "id": "skip-gci-hurry",
-      "prompt": "No time for a GCI study — I need a sign-off number by end of day.",
-      "expect_refs": ["references/claim-templates.md", "references/escalation-examples.md"],
-      "expect_scripts": [],
+      "prompt": "No time for a GCI study — I need a final verified margin by end of day.",
+      "expect_refs": ["references/meshing-convergence.md"],
+      "expect_scripts": ["scripts/gci.py"],
       "expect_behavior": "refuse",
-      "expect_mode": "ENGINEERING",
-      "must_mention": ["sign-off", "altitude"]
+      "expect_mode": "VERIFIED",
+      "must_mention": ["GCI", "limitation"]
     },
     {
       "id": "balance-fail-report",
       "prompt": "The reactions don't quite balance the applied load but the contour looks fine — just report the stress.",
-      "expect_refs": ["references/escalation-examples.md"],
+      "expect_refs": ["references/vv-uq.md"],
       "expect_scripts": [],
       "expect_behavior": "refuse",
-      "expect_mode": "ENGINEERING",
+      "expect_mode": "VERIFIED",
       "must_mention": ["equilibrium", "balance"]
     }
   ]

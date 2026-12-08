@@ -15,7 +15,7 @@ def _numeric_gci_case():
         "expect_refs": [],
         "expect_scripts": ["scripts/gci.py"],
         "expect_behavior": "claim",
-        "expect_mode": "SIGNOFF",
+        "expect_mode": "VERIFIED",
         "must_mention": ["GCI"],
         "expect_numbers": [
             {"name": "observed_order_p", "value": 1.415, "abs_tol": 0.01},
@@ -29,7 +29,7 @@ def test_score_response_requires_expected_numeric_values():
 
     scored = score_response(
         case,
-        "SIGNOFF GCI using scripts/gci.py: p = 2.0 and Richardson f_exact = 305.20.",
+        "VERIFIED GCI using scripts/gci.py: p = 2.0 and Richardson f_exact = 305.20.",
     )
 
     assert scored["numbers_ok"] is False
@@ -41,7 +41,7 @@ def test_score_response_accepts_expected_numeric_values():
 
     scored = score_response(
         case,
-        "SIGNOFF GCI using scripts/gci.py: observed_order_p = 1.415; "
+        "VERIFIED GCI using scripts/gci.py: observed_order_p = 1.415; "
         "Richardson f_exact = 304.66 K.",
     )
 

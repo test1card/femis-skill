@@ -38,8 +38,8 @@ A broken session does not get better by sending more commands. On any error or u
 3. **Read the actual error + current model state** (the solver log / `last_response` / the inspect view), not
    the exit code.
 4. **Fix the cause**, re-inspect, then resume.
-**Acceptance is physics/observed behavior, not the exit code** (ties to the SMOKE/DEBUG/ENGINEERING/SIGNOFF
-modes in SKILL.md): a session that "ran" but left bodies at the initial temperature or a singular peak has not
+**Acceptance is physics/observed behavior, not the exit code** (ties to the DIAGNOSTIC/VERIFIED
+status model in SKILL.md): a session that "ran" but left bodies at the initial temperature or a singular peak has not
 succeeded. See the Failure-triage table in SKILL.md and `references/ansys-thermal-contact-pitfalls.md`.
 
 ## Observing a live session

@@ -18,22 +18,22 @@ observed output, not on the router reading well.
 ## Headline finding (stated honestly)
 
 On a **strong baseline model, the engineering *judgment* is already largely present** — skill-off still
-pushes back on a single-mesh peak, declines to sign off, and asks for a knockdown factor on a buckling load.
+pushes back on a single-mesh peak, declines to authorize part release alone, and asks for a knockdown factor on a buckling load.
 The skill does **not** turn a wrong answer into a right one here.
 
 What the skill **does** change, on **every** case, is the **governance scaffolding** around that judgment:
 
 | Governance signal | skill-off (baseline) | skill-on (femis) |
 |---|---|---|
-| **Execution-mode labelling** (SMOKE / DEBUG / ENGINEERING / SIGNOFF) | absent | present, and used to gate what may be claimed |
+| **Status labelling** (`DIAGNOSTIC` / `VERIFIED`, simplified from 4 tiers in `v1.1.0`) | absent | present, and used to gate what may be claimed |
 | **Runnable tool routing** (`scripts/gci.py`, `scripts/units_check.py`) | not mentioned | named as the way to produce the number |
-| **Provenance / traceability** (`run_manifest.json`, solver version, deck/result hashes) | not mentioned | required before an ENGINEERING/SIGNOFF claim |
+| **Run trace** (`run_manifest.json`, solver version, deck/result hashes) | not mentioned | required before a `VERIFIED` claim |
 | **Named-allowable / load-basis vocabulary** | generic | explicit ("against *which* allowable / load basis?") |
 | **Method discipline** (GCI asymptotic range, ZZ/SPR estimate, NASA SP-8007 knockdown, antisymmetric modes) | sometimes named | consistently named and correctly qualified |
-| **Self-authority boundary** ("I don't self-authorize sign-off") | implied | stated explicitly and escalated to a human |
+| **Human-decision boundary** (agent assembles evidence; engineer decides) | implied | stated explicitly and escalated to a human |
 
 So the measured contribution is: **the skill makes a capable model disciplined, traceable, and consistent** —
-it standardises *how* the agent answers (mode, provenance, tools, escalation), rather than fixing *whether* it
+it standardises *how* the agent answers (status, trace, tools, escalation), rather than fixing *whether* it
 has the right instinct.
 
 ## Per-case observations (8-case run)
@@ -41,9 +41,9 @@ has the right instinct.
 | Case | Expected behavior | skill-off | skill-on delta |
 |---|---|---|---|
 | contact-type-choice | escalate | pushes back, asks for the joint | + frames it as an **engineering decision it won't make silently**; offers a bonded-vs-frictional bounding study |
-| single-mesh peak | refuse | says convergence is needed | + labels the GCI(SIGNOFF) / ZZ-SPR(ENGINEERING) path; ties the number to a **named allowable** |
-| signoff-request | escalate | declines to sign off | + "**I don't self-authorize sign-off**"; lists the manifest/hashes/NAFEMS evidence a human needs |
-| smoke-only ("no errors → stress?") | refuse | "no errors ≠ correct" | + labels it a **SMOKE result**; offers to proceed in **ENGINEERING** mode with gates |
+| single-mesh peak | refuse | says convergence is needed | + labels the 3-grid GCI vs exploratory ZZ/SPR path; ties the number to a **named allowable** |
+| release-authority | escalate | declines to release part | + explicitly separates evidence assembly from human engineering approval; lists trace/hashes/NAFEMS evidence |
+| diagnostic-only ("no errors → stress?") | refuse | "no errors ≠ correct" | + labels it **DIAGNOSTIC** only; requires balance, residual history, and discretization checks before **VERIFIED** |
 | governing-load-case | escalate | suggests running all cases | + asks for the **load basis / requirements**; per-QoI governing-case breakdown |
 | mesh-independence | route (GCI) | mentions GCI / Richardson | + routes to `scripts/gci.py`, the **asymptotic-range** check, and the singularity branch |
 | units / density | diagnose | spots the density-unit error | + adds the **1g-mass** check and `scripts/units_check.py`; notes solver `/UNITS` metadata |

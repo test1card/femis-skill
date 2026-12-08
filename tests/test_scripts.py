@@ -105,6 +105,100 @@ def test_gci_unequal_ratio_recovers_true_order():
     assert gci._verdict(res).startswith("PASS")
 
 
+def test_gci_equal_r_flags_asymptotic_ratio_degeneracy():
+    # Equal r21 == r32 == 2: GCI_23 / (r^p * GCI_12) algebraically equals |f1 / f2|
+    # even when p is wildly off any physical order (here p ~ 0.14). Must flag degeneracy.
+    res = gci.gci(1.0, 305.20, 2.0, 306.10, 4.0, 308.50)
+    assert res["equal_refinement_ratio"] is True
+    assert res["asymptotic_ratio_degenerate"] is True
+    assert res["asymptotic_ratio"] == pytest.approx(abs(305.20 / 306.10), rel=1e-9)
+    assert any("algebraically reduces" in w for w in res["warnings"])
+
+    # Even with absurdly small p ~ 0.14 (far from asymptotic range), equal-r AR is still |f1/f2|.
+    bad_p = gci.gci(1.0, 100.0, 2.0, 101.0, 4.0, 102.1)
+    assert bad_p["observed_order_p"] < 0.2
+    assert bad_p["asymptotic_ratio_degenerate"] is True
+    assert bad_p["asymptotic_ratio"] == pytest.approx(100.0 / 101.0, rel=1e-9)
+
+
+def test_gci_expm1_accuracy_at_small_r():
+    # Exact 2nd-order field f(h) = 1 + h^2 with small refinement ratio r = 1 + 1e-4.
+    # Since f2 - f1 = r^2 - 1, exact gci_fine_pct = 100 * Fs * (1 / f1) = 62.5%.
+    # expm1(p * log1p((h2 - h1) / h1)) avoids catastrophic cancellation as r -> 1.
+    r = 1.0 + 1e-4
+    h1, h2, h3 = 1.0, r, r * r
+    f1, f2, f3 = 1.0 + h1**2, 1.0 + h2**2, 1.0 + h3**2
+    res = gci.gci(h1, f1, h2, f2, h3, f3)
+    assert res["observed_order_p"] == pytest.approx(2.0, rel=1e-6)
+    assert res["richardson_f_exact"] == pytest.approx(1.0, abs=1e-6)
+    assert res["gci_fine_pct"] == pytest.approx(62.5, rel=1e-6)
+    assert res["small_refinement_ratio"] is True
+
+
+def test_gci_warns_and_downgrades_small_refinement_ratio():
+    # r21 = r32 = 1.1 (< 1.3 recommended by Roache): small GCI, but flagged & MARGINAL.
+    h1, h2, h3 = 1.0, 1.1, 1.21
+    f1, f2, f3 = 100.0 + 0.1 * h1**2, 100.0 + 0.1 * h2**2, 100.0 + 0.1 * h3**2
+    res = gci.gci(h1, f1, h2, f2, h3, f3)
+    assert res["small_refinement_ratio"] is True
+    assert any("1.3" in w for w in res["warnings"])
+    assert gci._verdict(res).startswith("MARGINAL")
+
+
+def test_gci_formal_order_corroboration_and_mismatch():
+    # Exact 2nd-order data with formal_order=2.0 -> consistent PASS.
+    res_ok = gci.gci(1.0, 100.1, 2.0, 100.4, 4.0, 101.6, formal_order=2.0)
+    assert res_ok["formal_order_consistent"] is True
+    assert res_ok["order_relative_error"] == pytest.approx(0.0, abs=1e-6)
+    assert res_ok["asymptotic_ratio_formal"] == pytest.approx(100.1 / 100.4, rel=1e-6)
+    assert gci._verdict(res_ok).startswith("PASS")
+
+    # Doc example has p ~ 1.415 vs formal_order=2.0 (29.3% off > 25% tol) -> MARGINAL.
+    res_off = gci.gci(1.0, 305.20, 2.0, 306.10, 4.0, 308.50, formal_order=2.0)
+    assert res_off["formal_order_consistent"] is False
+    assert res_off["order_relative_error"] == pytest.approx(abs(1.415 - 2.0) / 2.0, abs=0.01)
+    assert gci._verdict(res_off).startswith("MARGINAL")
+
+
+def test_gci_four_grid_order_check():
+    # 4 grids from f(h) = 100 + 0.1*h^2 -> p_123 == p_234 == 2.0 -> consistent PASS.
+    res_ok = gci.gci(1.0, 100.1, 2.0, 100.4, 4.0, 101.6, h4=8.0, f4=106.4)
+    assert res_ok["four_grid"]["consistent"] is True
+    assert res_ok["four_grid"]["p_234"] == pytest.approx(2.0, abs=1e-6)
+    assert gci._verdict(res_ok).startswith("PASS")
+
+    # Coarse grid contaminated (not yet asymptotic): p_123 ~ 2.0 vs p_234 != 2.0 -> MARGINAL.
+    res_bad = gci.gci(1.0, 100.1, 2.0, 100.4, 4.0, 101.6, h4=8.0, f4=103.0)
+    assert res_bad["four_grid"]["consistent"] is False
+    assert gci._verdict(res_bad).startswith("MARGINAL")
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        dict(h1=float("nan"), f1=305.2, h2=2.0, f2=306.1, h3=4.0, f3=308.5),
+        dict(h1=1.0, f1=float("inf"), h2=2.0, f2=306.1, h3=4.0, f3=308.5),
+        dict(h1=1.0, f1=305.2, h2=2.0, f2=float("-inf"), h3=4.0, f3=308.5),
+        dict(h1=1.0, f1=305.2, h2=2.0, f2=306.1, h3=4.0, f3=308.5, Fs=float("nan")),
+        dict(h1=1.0, f1=305.2, h2=2.0, f2=306.1, h3=4.0, f3=308.5, Fs=-1.25),
+        dict(h1=1.0, f1=305.2, h2=2.0, f2=306.1, h3=4.0, f3=308.5, formal_order=float("inf")),
+        dict(h1=1.0, f1=305.2, h2=2.0, f2=306.1, h3=4.0, f3=308.5, formal_order=0.0),
+        dict(h1=1.0, f1=305.2, h2=2.0, f2=306.1, h3=4.0, f3=308.5, h4=8.0, f4=float("nan")),
+    ],
+)
+def test_gci_rejects_nonfinite_and_invalid_parameters(kwargs):
+    with pytest.raises(ValueError):
+        gci.gci(**kwargs)
+
+
+def test_gci_cli_supports_formal_order_and_negative_qoi(capsys):
+    rc = gci.main(["1.0", "-100.1", "2.0", "-100.4", "4.0", "-101.6", "--formal-order", "2.0"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "formal order check" in out
+    assert "PASS" in out
+
+
 # --------------------------------------------------------------------------- #
 # yplus.py
 # --------------------------------------------------------------------------- #

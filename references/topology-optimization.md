@@ -263,7 +263,7 @@ TO run  →  INTERPRET (extract/threshold the layout, read the load path)
         →  MESH-CONVERGENCE study (the part now has real geometry → real
               stress concentrations at fillets/holes that the design mesh never had)
         →  VERIFY against requirements (stress, displacement, frequency, buckling,
-              fatigue) — only NOW is an ENGINEERING/SIGNOFF claim admissible.
+              fatigue) — only NOW is a VERIFIED engineering claim admissible.
 ```
 
 **Why re-solve is non-negotiable.** Reconstruction **changes the geometry** (you smoothed staircases, added fillets, restored interfaces, applied draw/overhang) — so the reconstructed part is a **different structure** from the density field. Its real stress field, especially **stress concentrations at the new fillets and holes**, simply **did not exist** in the TO model and **must be re-computed and mesh-converged** (a true re-entrant corner is a singularity — see `meshing-convergence.md`). A reconstructed TO part routinely shows peak stresses well above what the aggregated TO constraint implied. **Treat the TO compliance/stress numbers as a *design indicator*, never as the verified result.**
@@ -275,7 +275,7 @@ TO run  →  INTERPRET (extract/threshold the layout, read the load path)
 - **Manufacturing gate:** state the assumed **process and its constraints** (draw vs. overhang, min/max size, frozen regions) and the **performance cost** they imposed; if none were applied, say the result may be unbuildable.
 - **Load-case gate:** state every load case optimized; flag single-load designs as **fragile off-design** (§6.5).
 - **Local-minimum honesty:** report the result as "a good design from this start/parameters," not "the global optimum" (§5.3).
-- **Agent/autonomy note:** the TO run, reconstruction scripting, re-mesh, and re-solve are **AGENT-HEADLESS** (scriptable). **Accepting the reconstructed design and the engineering sign-off remain HUMAN-JUDGMENT** — idealization adequacy, manufacturing choice, accepting the local optimum, and the final claim are not delegated to the optimizer.
+- **Agent/autonomy note:** the TO run, reconstruction scripting, re-mesh, and re-solve are **AGENT-HEADLESS** (scriptable). **Accepting the reconstructed design remains HUMAN-JUDGMENT** — idealization adequacy, manufacturing choice, accepting the local optimum, and the final engineering decision are not delegated to the optimizer.
 
 ---
 

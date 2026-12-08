@@ -1,19 +1,18 @@
 {
   "_about": "Top-level machine-readable manifest of the femis skill — the entry point for agents/humans to discover the router, references, runnable scripts, and the eval set without reading every file. CI (the hygiene job) asserts the script file-set here and the reference count match the tree.",
   "name": "femis",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "skill": "SKILL.md",
-  "summary": "Governance/decision layer that turns an AI coding agent into a disciplined finite-element analyst across many solvers. It governs engineering claims; it does not drive solvers or sign off designs.",
+  "summary": "Governance/decision layer that turns an AI coding agent into a disciplined finite-element analyst across many solvers. It governs engineering claims; it does not drive solvers or make final engineering release decisions.",
   "governance": {
-    "pre_claim_self_check": "SKILL.md (## Pre-claim self-check)",
-    "execution_modes": ["SMOKE", "DEBUG", "ENGINEERING", "SIGNOFF"],
-    "claim_templates": "references/claim-templates.md",
-    "escalation_examples": "references/escalation-examples.md"
+    "hard_rules": "SKILL.md (## 5 hard engineering rules)",
+    "status_model": ["DIAGNOSTIC", "VERIFIED"],
+    "mcp_contract": "SKILL.md (## Fail-closed solver MCP / executor contract)"
   },
   "references_index": "references_index.json",
-  "reference_count": 34,
+  "reference_count": 32,
   "scripts": [
-    { "file": "scripts/gci.py", "summary": "Grid Convergence Index (GCI) — Roache / ASME V&V 20 / Celik et al. 2008." },
+    { "file": "scripts/gci.py", "summary": "Grid Convergence Index (GCI) — Roache / ASME V&V 20 / Celik et al. 2008, with expm1 precision, equal-r AR degeneracy check, --formal-order, and 4-grid check." },
     { "file": "scripts/hourglass_check.py", "summary": "Explicit-dynamics energy-quality gate (hourglass / energy balance / KE)." },
     { "file": "scripts/mac.py", "summary": "Modal Assurance Criterion (MAC) and Coordinate MAC (COMAC) for mode-shape correlation." },
     { "file": "scripts/provenance_coverage.py", "summary": "Generate and check provenance-tag coverage across references/*.md." },
@@ -24,5 +23,5 @@
     { "file": "scripts/yplus.py", "summary": "y+ first-cell-height estimator for wall-bounded CFD meshing." }
   ],
   "evals": { "file": "evals/prompts.json", "cases": 23, "runner": "scripts/run_skill_evals.py" },
-  "tests": { "file": "tests/test_scripts.py", "checks": 59 }
+  "tests": { "file": "tests/test_scripts.py", "checks": 66 }
 }

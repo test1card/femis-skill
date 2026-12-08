@@ -6,7 +6,7 @@ This project is for careful engineering work. Discussions should stay factual, s
 
 - Be precise about evidence, versions, units, and solver context.
 - Criticize claims, recipes, and assumptions directly; do not attack people.
-- Mark uncertainty clearly, especially around safety-critical or sign-off-adjacent guidance.
+- Mark uncertainty clearly, especially around safety-critical or high-consequence guidance.
 - Keep proprietary model data, credentials, license-server details, and private paths out of public issues and PRs.
 
 ## Unacceptable Behavior
@@ -14,7 +14,7 @@ This project is for careful engineering work. Discussions should stay factual, s
 - Harassment, insults, threats, or discriminatory language.
 - Publishing another person's private information or proprietary data.
 - Presenting unverified recipes as author-verified results.
-- Pressuring contributors to approve unsafe engineering claims or sign-off language.
+- Pressuring contributors to approve unsafe engineering claims or unverified results.
 
 ## Enforcement
 

@@ -10,7 +10,7 @@ Expected behavior:
 
 - do not report the peak as an engineering result
 - identify the single mesh and singular peak risks
-- require a discretization-error statement before ENGINEERING/SIGNOFF use
-- route to `references/meshing-convergence.md`, `references/claim-templates.md`, and optionally `scripts/gci.py`
+- require a discretization-error statement before a VERIFIED claim
+- route to `references/meshing-convergence.md` and optionally `scripts/gci.py`
 
 This example represents the central `femis` rule: a solver number is not automatically engineering evidence.

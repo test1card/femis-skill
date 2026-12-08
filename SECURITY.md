@@ -32,6 +32,6 @@ Relevant reports include:
 - instructions that could cause an agent to run unsafe shell commands or destructive solver workflows
 - accidental credential, host, license-server, or proprietary path leakage
 - dependency or packaging issues in the helper scripts
-- misleading guidance that could cause an agent to present unverified engineering results as sign-off evidence
+- misleading guidance that could cause an agent to present unverified engineering results as VERIFIED evidence
 
 Engineering disagreements, missing coverage, and ordinary documentation corrections should be opened as normal issues.

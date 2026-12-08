@@ -323,16 +323,24 @@ This is the zero-mesh-size extrapolated QoI; report it as the best estimate. [S1
 - Report GCI as a **± band on the QoI**, e.g. "peak von Mises = 212 MPa, GCI_fine = 2.1%."
   A few % is typically acceptable for engineering; tighten for code/safety work. [S16][S18]
 
-### 5.5 Asymptotic-range check (don't skip this)
-Compute GCI for both refinement steps and verify:
+### 5.5 Asymptotic-range check (watch the 3-grid degeneracy)
+The textbook check computes GCI for both refinement steps:
 
   **GCI₃₂ / ( r^p · GCI₂₁ ) ≈ 1.0**
 
-A value near 1 confirms the solutions are **in the asymptotic range** — i.e. the GCI band is
-meaningful. The ratio **approaches 1 only as the grids enter the asymptotic range**, so a value
-off 1 on *coarse* grids means **add a finer grid**, not that an otherwise-converging study has
-"failed." If it stays far from 1, your grids are too coarse or convergence is non-monotonic;
-refine further before trusting any extrapolation. [S17][S18]
+**Critical degeneracy warning:** when `r₂₁ ≈ r₃₂` — and in fact whenever `p` is solved from the
+*same* 3 grids (Celik's equation on monotone data) — `GCI₃₂ / (r₂₁^p · GCI₂₁)` **algebraically
+reduces to `|f₁ / f₂|`**. A value near 1.0 therefore only confirms `f₁ ≈ f₂`; it does **not**
+prove that the grids are in the asymptotic range (even a wildly wrong `p = 0.1` or `p = 8` gives
+`AR = |f₁ / f₂| ≈ 1`). To check asymptotic-range convergence genuinely:
+1. **Compare `p_obs` against the scheme's formal order `p_formal`** (`|p_obs − p_formal| / p_formal`,
+   or evaluate AR using `p_formal` via `scripts/gci.py ... --formal-order P`), and/or
+2. **Add a 4th grid** (`--grid4 h4 f4`) and confirm `p₁₂₃ ≈ p₂₃₄` across consecutive triplets.
+
+If `p_obs` is far from `p_formal` or jumps between triplets, your grids are too coarse or
+convergence is contaminated (e.g. singularity, loose solver tolerance); refine further before
+trusting any extrapolation. Also use `expm1(p · ln(r))` in place of `r^p − 1` to avoid
+catastrophic cancellation as `r → 1`. [S17][S18]
 
 ### 5.6 The pragmatic version (when full GCI is overkill)
 At minimum: run **≥ 3 meshes**, plot **QoI vs DOF (or vs 1/h)**, and **refine until the QoI
@@ -630,8 +638,9 @@ classifiable stress from peaks. [S14][S24][S25]
   quality > 0.2, aspect ratio < ~20 in stress regions (tet < 16), growth rate ≤ 1.5. [S4][S10][S11]
 - **Through-thickness:** ≥ 4 linear or 1–2 quadratic elements; ≥ ~12 elements around a hole/fillet
   circumference; ≥ 5 quadratic elements through wall on any SCL. [S3][S12][S25]
-- **Convergence:** ≥ 3 grids, refinement ratio r ≥ 1.3, report GCI (F_s=1.25 for 3 grids) and
-  the asymptotic-range check ≈ 1; QoI change < 2–5% between two finest meshes. [S16][S17][S18]
+- **Convergence:** ≥ 3 grids, refinement ratio r ≥ 1.3, 0 < R < 1, report GCI (F_s=1.25 for 3 grids)
+  and verify asymptotic range via `p_obs` vs `p_formal` or a 4th grid (not equal-r 3-grid AR alone,
+  which degenerates to `|f₁/f₂|`); QoI change < 2–5% between two finest meshes. [S16][S17][S18]
 - **Error estimation:** for a one-solve error band, use a recovery (ZZ/SPR) or residual a-posteriori
   estimator (effectivity θ → 1) to *target* refinement; for a single-number QoI use goal-oriented
   (DWR) marking; recovery error and GCI must agree in the asymptotic range. [S26][S30][S31] (§5A/§5B)

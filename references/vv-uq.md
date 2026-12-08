@@ -63,9 +63,9 @@ Never trust a single mesh. Demonstrate the reported quantity of interest (QoI) i
 3. **Richardson extrapolation** to estimate the grid-independent value:
    `φ_exact ≈ φ₁ + (φ₁ − φ₂)/(r^p − 1)`.
 4. **GCI** (reported as a percentage error band on the fine grid):
-   `GCI = (F_s · |e|) / (r^p − 1)`, with relative error `e = (φ₂ − φ₁)/φ₁`.
+   `GCI = (F_s · |e|) / expm1(p · ln r)`, with relative error `e = (φ₂ − φ₁)/φ₁` (using `expm1(p · ln r)` for `r^p − 1` avoids catastrophic cancellation as `r → 1`).
    **Safety factor F_s = 1.25 when using 3+ grids** (the recommended, calibrated value); **F_s = 3.0 when only 2 grids are available** (much more conservative — and a sign you should add a third).
-5. **Asymptotic-range check:** the solution is in the asymptotic range when `GCI₂₃ / (r^p · GCI₁₂) ≈ 1`. If not, refine further — your error estimate is unreliable.
+5. **Asymptotic-range check (watch the 3-grid AR degeneracy):** the textbook ratio `GCI₂₃ / (r^p · GCI₁₂) ≈ 1` is **algebraically degenerate** when `r₂₁ ≈ r₃₂` — and in general whenever `p` is the exact observed order solved from those same 3 grids — because it reduces identically to `|φ₁ / φ₂|` and therefore does **not** prove asymptotic-range convergence. To genuinely confirm asymptotic-range behavior, compare observed `p` against the scheme's **formal order** `p_formal` (`|p_obs − p_formal| / p_formal`, or evaluate AR with `p_formal` via `scripts/gci.py --formal-order P`), and/or add a **4th grid** (`--grid4 h4 f4`) to confirm `p₁₂₃ ≈ p₂₃₄`. If `p_obs` diverges sharply from `p_formal` or across triplets, refine further — the error band is unreliable.
 
 **Reporting rule:** state the QoI **with its GCI band** (e.g. "σ_max = 102 ± 2 MPa, GCI = 1.9 %"), not a bare number. Different QoIs converge at different rates — *higher-order/local quantities (peak stress, wall flux) converge slower than integral quantities (total reaction, drag, total heat).* Verify the specific quantity you will report.
 
@@ -163,12 +163,12 @@ Same idea, more PDE/M&S-centric; rate each element on **maturity 0–3**, with t
 | **UQ & Sensitivity Analysis** | Uncertainty characterization, propagation, and sensitivity (§6) |
 
 ### How to use these in this skill
-Map the **execution mode** to a **target credibility level** (set the per-factor targets from the COU's consequence):
-- **SMOKE / DEBUG** ≈ low — pipeline or diagnostic run only; do **not** score it for credibility, and do not let it leak into a deliverable as if it were.
-- **ENGINEERING** ≈ mid — verification done, at least sanity-level validation, uncertainty noted; most factors at a moderate, stated level.
-- **SIGNOFF** ≈ high — every factor at its risk-required level, with the **run manifest carrying the CAS/PCMM scores** as part of provenance (§7).
+Map the **result status** to a **target credibility level** (set the per-factor targets from the COU's consequence):
+- **DIAGNOSTIC** ≈ low — setup, mesh, connectivity, or root-cause check only; do **not** score it for credibility or report its numbers as engineering conclusions.
+- **VERIFIED (exploratory)** ≈ mid — sanity checks done, stated single-/two-mesh discretization estimate, limitations explicit.
+- **VERIFIED (final / high-consequence, GCI-backed)** ≈ high — every factor at its risk-required level, 3-grid GCI with non-degenerate asymptotic check, and the **run trace / manifest carrying the CAS/PCMM scores** (§7).
 
-Surfacing the **weakest factor / weakest element** is the deliverable's most useful single statement even when the method does not formally roll up by the minimum. These scores are exactly what a credibility report records, so they slot directly into the manifest/SIGNOFF machinery rather than living in a separate document.
+Surfacing the **weakest factor / weakest element** is the deliverable's most useful single statement even when the method does not formally roll up by the minimum. These scores belong alongside the run trace/manifest rather than buried in a separate document.
 
 ---
 
@@ -228,7 +228,7 @@ The run manifest + runs-index above govern *one* analysis; an organization must 
   - **Version-control** models, inputs, and results — not just the geometry, but mesh, material cards, BC/load sets, and solver version.
   - Maintain a **digital-thread / traceability link from each result to the engineering decision or requirement it informed** — a result with no decision it supports is orphaned; a decision with no traceable result behind it is unverified.
   - Keep an **audit trail** for reproducibility and **reuse**; apply **configuration management** to model versions. A result is only auditable if you can recover the exact model, mesh, materials, and solver version that produced it.
-- **Discipline for an agent:** never leave two "final" results without a `superseded_by` pointer (already required for the per-run manifest). Additionally, tag each manifest with the **model version / configuration ID** and the **decision or requirement it supports**, so the run is reusable and auditable rather than orphaned — and carry the §5b credibility scores (CAS/PCMM) in the manifest so the credibility assessment travels with the data, not in a separate document.
+- **Discipline for an agent:** keep a minimal trace alongside every VERIFIED result — solver version, launch command, SHA-256 of deck and result file, model revision, and (for high-consequence work) the §5b CAS/PCMM scores — without inventing multi-file paperwork.
 
 ### 7.2 Structural margins & FE-model verification (apply the governing standard's numbers — don't invent margins)
 For load-bearing and especially spacecraft/aerospace structures, the credible result is not "max stress < allowable" but "max stress < allowable **after** the mandated factors, on a model that passed the standard's FE-verification checks." *(Thermal-prediction margins and thermal-model test-correlation are covered separately — see `references/thermal-and-coupling.md`.)*
@@ -253,7 +253,7 @@ For load-bearing and especially spacecraft/aerospace structures, the credible re
 5. Iterative & round-off error controlled (residual levels).
 6. **Validation** (if claimed): independent experimental comparison, `E` vs `u_val`, validation domain — and explicit note if results are used outside it (prediction/extrapolation).
 7. **UQ:** uncertainty sources classified (aleatory/epistemic), sensitivities, propagated **error bars** on the QoI.
-8. Provenance metadata (versions, mesh, materials, settings) and independent review sign-off.
+8. Trace metadata (solver version, deck/result SHA-256, mesh, materials, settings) and independent peer review.
 
 ---
 
