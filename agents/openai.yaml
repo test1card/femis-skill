@@ -2,16 +2,17 @@
 # OPTIONAL. Mirrors the SKILL.md frontmatter so Codex can surface and route to this skill.
 # The authoritative skill definition is SKILL.md (Claude Agent Skill format).
 name: femis
-version: "1.0.2"
+version: "1.1.0"
 license: Apache-2.0
 entrypoint: SKILL.md
 summary: >-
   Finite element analysis (FEA / FEM) & CAE governance layer for AI coding agents —
   structural, thermal, CFD, electromagnetics, vibro-acoustics/NVH, multibody and coupled
   multiphysics across Ansys, Abaqus, Nastran, LS-DYNA, COMSOL, OpenFOAM, Simcenter and
-  Thermal Desktop. It governs engineering claims — execution-mode gates (SMOKE / DEBUG /
-  ENGINEERING / SIGNOFF), a pre-claim self-check, GCI mesh-independence and V&V, and a
-  precise headless-vs-human contract — but it does not drive solvers or sign off designs.
+  Thermal Desktop. It governs engineering claims with a two-state status model (DIAGNOSTIC /
+  VERIFIED), 5 hard engineering rules, GCI mesh-independence and V&V, a fail-closed solver
+  MCP contract, and a precise headless-vs-human boundary — without driving solvers or making
+  final engineering release decisions.
 keywords:
   - FEA
   - FEM
@@ -20,7 +21,7 @@ keywords:
   - GCI
   - simulation verification
   - V&V
-  - engineering sign-off
+  - human engineering judgment
   - solver automation boundary
   - headless
 use_when: >-

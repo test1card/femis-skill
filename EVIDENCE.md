@@ -1,7 +1,7 @@
 # Evidence & Maturity
 
 This file states what is actually checked in this repository, what is only sourced, and what remains unproven.
-It is intentionally conservative: `femis` is a governance skill, not a certified CAE solver or a sign-off authority.
+It is intentionally conservative: `femis` is a governance skill, not a certified CAE solver or a release authority.
 
 ## What Is Verified By CI
 
@@ -41,9 +41,9 @@ This is the current evidence boundary by artifact type. It is intentionally cons
 | Helper calculators | AUTHOR-TESTED by pytest known values and error-path checks for GCI, y+, units, rainflow, MAC/COMAC, and hourglass gates. | The shipped dependency-free scripts compute the documented examples and reject known bad inputs. | That any solver model using those scripts is correct. |
 | Checked examples | AUTHOR-TESTED runnable GCI and units examples; one checked refusal template. | The examples stay synchronized with the scripts and claim discipline. | Full solver execution or benchmark-grade engineering accuracy. |
 | Router claims | SOURCE-BACKED map in `references/claims-validation.md`; some rows are qualified. | The router's compressed claims have traceable standards/textbook/vendor sources. | Independent certification, exhaustive source excerpts, or proof that every reference-file claim is audited. |
-| Reference guidance | Mixed: cited guidance across all reference files; provenance tags in 7/33 files. | The reference set is navigable and source-oriented. | Systematic author-executed verification across the full corpus. |
+| Reference guidance | Mixed: cited guidance across all reference files; provenance tags in 7/31 files. | The reference set is navigable and source-oriented. | Systematic author-executed verification across the full corpus. |
 | Agent behavior | One live A/B snapshot on a Claude-family model plus structural eval cases. | Loading the skill changes answer shape toward modes, provenance, tool routing, and escalation. | Cross-model portability or statistically powered behavioral performance. |
-| Executor integration | Not yet demonstrated in this repository. | The intended OASiS/PyMAPDL/etc. pairing is documented. | End-to-end solve evidence, result parsing, or SIGNOFF support. |
+| Executor integration | Not yet demonstrated in this repository. | The intended OASiS/PyMAPDL/etc. pairing and fail-closed MCP contract are documented. | End-to-end solve evidence, result parsing, or VERIFIED benchmark runs. |
 
 ## Live Agent Evidence
 
@@ -61,7 +61,7 @@ Limitations:
 
 - `femis` has not been demonstrated as a full end-to-end executor integration with OASiS, PyMAPDL, Abaqus, COMSOL, or
   another solver driver in this repository.
-- It does not mesh, solve, parse `.rst`/`.op2`, or authorize engineering sign-off by itself.
+- It does not mesh, solve, parse `.rst`/`.op2`, or authorize final engineering release decisions by itself.
 - It has one numeric GCI ground-truth eval case and small runnable examples, but no full NAFEMS-style benchmark suite.
 - Agent portability beyond the tested hosts is text portability in principle, not a certified behavior guarantee.
 

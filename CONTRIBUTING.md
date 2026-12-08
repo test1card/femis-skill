@@ -30,7 +30,7 @@ Every headless recipe or numerical value should carry one tag:
 | `[DOCS-ONLY]` | Taken from official documentation; not executed here. |
 | `[NEEDS-HW-TEST]` | Plausible but untested; requires a licensed install to confirm. |
 
-Treat any non-`[AUTHOR-VERIFIED]` entry as a hypothesis. Run a SMOKE reproducer before relying on it for ENGINEERING/SIGNOFF.
+Treat any non-`[AUTHOR-VERIFIED]` entry as a hypothesis. Run a DIAGNOSTIC reproducer before relying on it in a VERIFIED run.
 
 ## Structure rules
 

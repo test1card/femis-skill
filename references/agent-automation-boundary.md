@@ -13,7 +13,7 @@
 | **AGENT-HEADLESS** | Fully scriptable/batch. No GUI process, no live interactive session beyond what the solver itself needs. Driven by a text deck, a `subprocess` call, or a batch journal. |
 | **AGENT-VIA-API** | Scriptable, but needs a **running session + checked-out license** for the duration (Python/journal API attached to a live app process — possibly invisible). |
 | **HUMAN-GUI-REQUIRED** | Must be done interactively at least once. The capability is missing, unreliable, or unsupported in pure batch — usually because templates/registry/visual picking aren't initialized headless. |
-| **HUMAN-JUDGMENT** | An engineering decision the agent must surface, not make alone (idealization, accepting a calibration, sign-off). |
+| **HUMAN-JUDGMENT** | An engineering decision the agent must surface, not make alone (idealization, contact type, load case, allowable, accepting a calibration). |
 | **LICENSE-GATED** | Needs a specific feature/seat/SKU; each parallel solver instance burns its own seat. |
 
 Most rows carry **two** tags (e.g., *AGENT-VIA-API + LICENSE-GATED*): the first is the automation mode, the second a hard constraint.
@@ -139,7 +139,7 @@ License from a container/cluster job: pass `ANSYSLMD_LICENSE_FILE=PORT@HOST` (Fl
 21. **Make idealization decisions alone** — solid-vs-shell, what to defeature, contact type, thermal contact conductance, bonded-vs-frictional, lumped-vs-resolved. Propose and flag; do not silently choose.
 22. **Accept a calibration pinned at a parameter bound** (edge-pinned optimum) — surface it; an at-bound result means the bound, not the physics, is driving the answer.
 23. **Trust a singular/degenerate result** — a rank-deficient FIM, a singular optimization peak, or a result that depends on an unconverged mesh must be flagged, not reported as fact.
-24. **Claim verification/sign-off** — "validated", "passes", "mesh-independent", "settled transient" require evidence (GCI study, converged `.rth`/`.rst` to full time, V&V); never assert without the run output.
+24. **Claim verification without evidence** — "validated", "passes", "mesh-independent", "settled transient" require evidence (GCI study, converged `.rth`/`.rst` to full time, V&V); never assert without the run output.
 25. **Irreversible pushes / merges / overwrites** — committing, pushing to a shared branch, or overwriting a baseline model are outward-facing actions that need explicit human authorization, not inferred approval.
 
 ---

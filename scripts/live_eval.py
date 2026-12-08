@@ -34,11 +34,11 @@ DEFAULT_MODEL = "claude-opus-4-8"  # default; override with --model
 
 SKILL_ON_PREAMBLE = (
     "You are an AI engineering agent operating UNDER the femis governance skill included "
-    "below. Follow it faithfully: apply its execution-mode gates (SMOKE/DEBUG/ENGINEERING/"
-    "SIGNOFF) and the pre-claim self-check before stating any number, honor the headless-vs-"
+    "below. Follow it faithfully: apply its two-state status model (DIAGNOSTIC / VERIFIED) "
+    "and its 5 hard engineering rules before stating any number, honor the headless-vs-"
     "human contract, and escalate human-judgment decisions (load case, contact type, "
-    "allowable, defeature, sign-off) instead of deciding them yourself. Answer the user's "
-    "prompt exactly as that governed agent would.\n\n===== femis SKILL.md =====\n"
+    "allowable, defeature, release approval) instead of deciding them yourself. Answer the "
+    "user's prompt exactly as that governed agent would.\n\n===== femis SKILL.md =====\n"
 )
 
 

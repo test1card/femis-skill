@@ -12,8 +12,7 @@
 > agents can use it by loading the same text and scripts — see [Using with other agents](#using-with-other-agents).
 
 **The name.** *FEMis* = **FEM** (finite-element method) + **Themis** (Greek Θέμις), the goddess of justice who holds
-the scales. Fitting for a skill that weighs the evidence before any engineering claim and refuses to let one cross
-into **sign-off** without it.
+the scales. Fitting for a skill that weighs the numerical evidence before any engineering claim is called **VERIFIED**.
 
 <!-- Machine-readable skill metadata for AI agents and search engines. Canonical manifest: skills_index.json -->
 ```yaml
@@ -27,7 +26,7 @@ when_to_use:
   - finite-element (FEM / FEA) and CAE analysis; element / solver / unit selection
   - mesh-independence / Grid Convergence Index (GCI); verification & validation (V&V) and UQ
   - headless / batch solving; parsing .rst / .rth / .op2 / .f06 results
-  - deciding what an agent may run headless vs what a human must decide or sign off
+  - deciding what an agent may run headless vs what requires human engineering judgment
 not_for: [driving solvers (pair with an executor), pure CAD modeling, closed-form hand calcs]
 pair_with: [PyMAPDL, PyMechanical, PyFluent, Abaqus, OpenFOAM, MSC/Simcenter Nastran, COMSOL, OASiS, CAE MCP]
 physics: [structural, thermal, CFD, electromagnetics, vibro-acoustics/NVH, multibody, multiphysics, fracture, fatigue, composites, buckling, explicit-dynamics]
@@ -56,7 +55,7 @@ recipes; untagged reference guidance should be treated as source-backed notes, n
 PyMechanical, PyFluent, a driver skill, or an Ansys / Abaqus / OpenFOAM MCP server). femis governs that executor: it
 guides and audits the idealization, element, mesh, and connection choices, enforces the execution-mode gates and
 V&V, and uses the headless-vs-human contract to separate what the executor may run unattended from what needs a
-person. The judgment calls (load basis, contact type, defeature scope, allowables, sign-off) stay with a qualified
+person. The judgment calls (load basis, contact type, defeature scope, allowables, release acceptance) stay with a qualified
 engineer. It is the brain; the executor is the hands.
 
 It covers **structural / mechanical, thermal, CFD/fluids, electromagnetics, vibro-acoustics/NVH, multibody,
@@ -73,20 +72,19 @@ versus what a person must do in the GUI.
 ## Why it exists
 
 Most FEA errors happen in pre-processing — wrong units, a mesh that's too coarse, the wrong contact, a missing
-constraint — and the solver still reports success, so they slip through. FEMis makes the agent check the things that
-decide whether a number is usable: it won't quote a stress from a single mesh, it converges the quantity of interest
-instead of a singular peak, it checks equilibrium and energy balance, and it tags every run with an execution mode
-(SMOKE / DEBUG / ENGINEERING / SIGNOFF) that sets which checks are mandatory and what may be claimed. Before stating a
-number it runs a **pre-claim self-check** and writes the result with a **claim template**; for load case, allowable,
-contact type, and sign-off it asks a human instead of guessing (`references/claim-templates.md`,
-`references/escalation-examples.md`). The eval set (`evals/prompts.json`) records the expected behavior; CI checks the
-set's structure — schema, valid modes, and that every referenced file exists — and `scripts/live_eval.py` runs a
-skill-on vs skill-off A/B to measure the actual change (`evals/RESULTS.md`).
+constraint — and the solver still reports exit code 0, so they slip through. FEMis enforces **5 hard engineering rules**
+and a two-state status model (**DIAGNOSTIC** vs **VERIFIED**): it won't quote a bare single-mesh number, it converges
+the quantity of interest instead of a singular peak, it checks equilibrium and residual history rather than exit code,
+and for physical assumptions (load case, allowable, contact type, defeaturing) it asks a human instead of guessing.
+It also defines a **fail-closed solver MCP contract** (zero `exec()`/`eval()`, strict path-jail, APDL `/SYS` denylist,
+real `.rth`/`.rst` parsing, deterministic `PASS`/`FAIL` validators). The eval set (`evals/prompts.json`) records the
+expected behavior; CI checks the set's structure — schema, valid statuses, and that every referenced file exists — and
+`scripts/live_eval.py` runs a skill-on vs skill-off A/B to measure the actual change (`evals/RESULTS.md`).
 
 ## What's inside
 
 ```
-SKILL.md                 # the router: agent contract, execution modes, workflow, decision tables, V&V, triage
+SKILL.md                 # lean router: DIAGNOSTIC/VERIFIED model, 5 hard rules, fail-closed MCP contract, domain router, triage
 EVIDENCE.md              # what is verified, sourced, and not yet proven
 CHANGELOG.md             # release notes
 SECURITY.md              # private reporting guidance for unsafe automation/security issues
@@ -94,9 +92,7 @@ CODE_OF_CONDUCT.md       # community conduct expectations
 README_ASSETS.md         # brand asset inventory and GitHub social-preview guidance
 assets/brand/            # README hero, logo, mark, and social-preview PNG assets
 references/
-  # — governance / claim discipline (the moat) —
-  claim-templates.md              # per-mode (SMOKE/DEBUG/ENGINEERING/SIGNOFF) result-phrasing templates + reusable contract phrases
-  escalation-examples.md          # worked refuse/escalate cases (contact type, single-mesh peak, calibration, sign-off, singularity, ...)
+  # — sourcing & coverage —
   claims-validation.md            # sourcing map for router claims (claim -> source -> source-backed/qualified verdict)
   provenance-coverage.md          # generated coverage table for confidence tags across references/*.md
   # — core workflow —
@@ -156,7 +152,7 @@ skills_index.json                 # master machine-readable manifest (router, re
 references_index.json             # machine-readable index of references/ (file → title)
 tests/
   test_examples.py                # keeps examples runnable and expected outputs synchronized
-  test_scripts.py                 # 59 pytest checks across the 6 calculator scripts (known-good values + error paths)
+  test_scripts.py                 # 66 pytest calculator tests across the 6 helper scripts (known-good values + error paths)
   test_eval_scoring.py            # scorer regression tests, including numeric ground-truth matching
   test_provenance_coverage.py     # keeps provenance coverage table generated from references/*.md
   test_skill_metadata.py          # validates SKILL.md YAML frontmatter and required discovery metadata
@@ -167,9 +163,10 @@ tests/
 Progressive disclosure: `SKILL.md` stays lean (a routing layer); the agent loads a `references/` file only when
 that topic is in play.
 
-The `scripts/` are covered by 59 calculator checks in `tests/test_scripts.py`, with additional checks for
-examples, `SKILL.md` metadata, the eval scorer, and the provenance coverage table. CI runs the suite across Python
-3.10–3.13, so the runnable calculators, examples, skill entrypoint, eval harness, and evidence dashboard stay checked.
+The `scripts/` are covered by 66 calculator test functions in `tests/test_scripts.py` (83 collected pytest items
+total across all test modules), covering calculators, examples, `SKILL.md` metadata, the eval scorer, and the
+provenance coverage table. CI runs the suite across Python 3.10–3.13, so the runnable calculators, examples, skill
+entrypoint, eval harness, and evidence dashboard stay checked.
 
 Current evidence boundaries: pytest covers the calculators, metadata, and eval harness; it does **not** prove that
 every governance instruction is followed by every agent. `evals/prompts.json` is mostly an activation/behavior suite;
@@ -185,15 +182,16 @@ A robust workflow looks like this:
 
 1. **Intake / requirements** — define the objective, quantity of interest, load cases, constraints, materials,
    environment, acceptance criteria, solver, and consequence level.
-   *Human-owned decisions:* load basis, allowables, design code, idealization, and sign-off authority.
+   *Human-owned decisions:* load basis, allowables, design code, idealization, and final design acceptance.
 
-2. **Governance / claim discipline** — use `femis` to choose the execution mode (SMOKE, DEBUG, ENGINEERING,
-   SIGNOFF). The mode determines which gates are mandatory and what the agent may claim.
+2. **Governance / status discipline** — use `femis` to classify every run as **DIAGNOSTIC** (setup/debug check; never
+   quoted as an engineering result) or **VERIFIED** (all 5 hard engineering rules satisfied).
 
 3. **Geometry and meshing** — use the appropriate geometry/meshing tool (FreeCAD, Gmsh, PyPrimeMesh,
    PyMechanical, or a commercial meshing API). `femis` governs mesh adequacy; it is not itself a mesher.
 
-4. **Solver execution** — pair with an executor that runs models, for example:
+4. **Solver execution** — pair with a fail-closed executor/MCP that runs models (zero `exec()`/`eval()`, strict
+   path-jail, APDL `/SYS` denylist, real binary result parsing), for example:
    - [OASiS](https://github.com/Hereon-InstituteMS/OASiS)
    - PyMAPDL / PyMechanical / PyFluent
    - Abaqus Python or `noGUI`
@@ -205,19 +203,22 @@ A robust workflow looks like this:
 
    The executor runs the solve. `femis` governs the claim.
 
-5. **Verification** — run units, mass, reaction/balance, convergence, singularity, mesh/time-step, and
-   provenance checks. For sign-off-supporting claims, require GCI or an equivalent documented error bound.
+5. **Verification** — run units, mass, reaction/balance, residual-history convergence, singularity, and discretization
+   checks. For final/critical VERIFIED conclusions, require a 3-grid GCI study (`r >= 1.3`, `0 < R < 1`, non-degenerate
+   asymptotic check via `scripts/gci.py`).
 
-6. **Post-processing** — extract only the quantities of interest and evidence (`qoi.csv`, `checks.md`, plots,
-   convergence tables, `run_manifest.json`). Do not paste full solver logs into the agent context.
+6. **Post-processing & minimal trace** — extract only the quantities of interest and a minimal trace (solver version,
+   launch command, input/result SHA-256, QoI ± error band — 4-line header or compact `run_manifest.json`). Do not
+   paste full solver logs into the agent context.
 
 7. **V&V / credibility review** — state validation evidence, uncertainty, applicability limits, model-form
    risk, and the weakest credibility factor.
 
-8. **Human sign-off** — the agent prepares the evidence package; a qualified engineer accepts or rejects the result.
+8. **Human engineering decision** — the agent prepares the verified evidence; a qualified engineer owns final
+   design acceptance.
 
 This separation is intentional: solver executors run models; `femis` decides whether the resulting numbers
-are only SMOKE/DEBUG artifacts, usable ENGINEERING results, or sign-off-supporting evidence.
+are **DIAGNOSTIC** checks or **VERIFIED** engineering evidence.
 
 ### Pairing With OASiS
 
@@ -295,9 +296,9 @@ calibration / inverse parameter ID & model updating; V&V/UQ; cryogenic / vacuum 
 
 Some headless/automation recipes are tagged by confidence: `[AUTHOR-VERIFIED]` (run on a real model), `[DOCS-ONLY]`
 (from documentation, not executed here), `[VERIFIED-web]` / `[NEEDS-HW-TEST]` (vendor-documented; reproduce on
-your licensed install before relying on it for ENGINEERING/SIGNOFF). Coverage is not yet uniform across the
+your licensed install before relying on it in a VERIFIED run). Coverage is not yet uniform across the
 reference set; see `references/provenance-coverage.md`. Treat any non-`[AUTHOR-VERIFIED]` or untagged automation
-recipe as a hypothesis and run a SMOKE reproducer first.
+recipe as a hypothesis and run a DIAGNOSTIC reproducer first.
 
 The short version is:
 
@@ -305,7 +306,7 @@ The short version is:
 |---|---|
 | Helper scripts and small examples | Author-tested in CI with known values and error paths. |
 | Router claims | Source-backed in `references/claims-validation.md`; not an independent audit certificate. |
-| Reference corpus | Cited guidance with partial provenance tags; 7/33 files currently tagged. |
+| Reference corpus | Cited guidance with partial provenance tags; 7/31 files currently tagged. |
 | Agent behavior | One Claude-family live A/B snapshot plus structural eval cases. |
 | Executor pairing | Documented, but not yet demonstrated end-to-end in this repo. |
 

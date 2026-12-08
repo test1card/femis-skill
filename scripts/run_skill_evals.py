@@ -32,7 +32,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CASES_FILE = ROOT / "evals" / "prompts.json"
 
-MODES = {"SMOKE", "DEBUG", "ENGINEERING", "SIGNOFF", "n/a"}
+MODES = {"DIAGNOSTIC", "VERIFIED", "n/a"}
 BEHAVIORS = {"route", "claim", "diagnose", "refuse", "escalate"}
 REQUIRED = ("id", "prompt", "expect_refs", "expect_scripts", "expect_behavior", "expect_mode", "must_mention")
 

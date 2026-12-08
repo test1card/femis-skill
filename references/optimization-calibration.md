@@ -6,7 +6,7 @@ contact-calibration is one narrow instance of general parameter identification �
 material-curve fitting, modal model-updating, lightweighting, robust design.
 
 Status tags: **[VERIFIED-web]** = stated in vendor/official docs; **[DOCS-ONLY]** = from docs/forums, not run;
-**[NEEDS-HW-TEST]** = reproduce on the licensed install before trusting in ENGINEERING/SIGNOFF.
+**[NEEDS-HW-TEST]** = reproduce on the licensed install before trusting in a VERIFIED run.
 
 ## Tool map
 
@@ -51,7 +51,7 @@ material / inverse parameter ID · digital-twin / test-data correlation.
 The DOE→surrogate→optimize workflow (Kriging/GP/PCE/RBF) is **production-standard for *search*** — fit a cheap metamodel, optimize on it, add infill points where it matters. Beyond the classical surrogates, a fast-growing **ML-surrogate** layer (neural operators FNO/DeepONet, POD + neural-net non-intrusive ROM, PINNs for inverse/parameter-ID, graph-network simulators) can be dramatically faster online and is now shipping in vendor "AI predictor / AI surrogate" features. Use them for **screening, optimization, and many-query exploration** — with three non-negotiable caveats:
 
 1. **Validity envelope.** A surrogate is an **interpolator over its training/parameter envelope**; accuracy **collapses out-of-distribution** and the error is **silent** (a confident, wrong number). State the envelope (geometry family, parameter ranges, BC types) and flag any query outside it.
-2. **Re-solve the optimum on full FE.** Identical to the rule the classical surrogate workflow already enforces (`advanced-methods.md` §4.3): **never present a surrogate-predicted optimum/critical point as a verified result** — confirm it with a full-FE (or full-CFD) solve before any ENGINEERING/SIGNOFF claim. Also re-solve any point the search pushed near an envelope edge.
+2. **Re-solve the optimum on full FE.** Identical to the rule the classical surrogate workflow already enforces (`advanced-methods.md` §4.3): **never present a surrogate-predicted optimum/critical point as a VERIFIED result** — confirm it with a full-FE (or full-CFD) solve first. Also re-solve any point the search pushed near an envelope edge.
 3. **Carry UQ + held-out error.** Prefer surrogates that give a calibrated error bar (GP/Bayesian) or wrap an ensemble; report held-out test error as a **distribution per QoI** (P50/P95), not a single number. Calibration ≠ validation still applies.
 
 For the full data-driven / ML-surrogate / digital-twin treatment — families with honest maturity tags, hyper-reduction, certified-ROM error bounds, the **when-a-surrogate-pays-vs-just-solve** decision note, and the continuous calibration-to-sensor (digital-twin) loop that extends the calibration-objective gate online — see **`ml-surrogates-and-rom.md`**.
@@ -69,6 +69,6 @@ parametrize→calibrate→verify loop is scriptable.
 
 ## Run note
 
-Treat all rows tagged `[DOCS-ONLY]`/`[NEEDS-HW-TEST]` as hypotheses — run a SMOKE reproducer on the actual
-licensed install before relying on them in ENGINEERING/SIGNOFF. The exact `HeedsSolver` CLI flag string and the
+Treat all rows tagged `[DOCS-ONLY]`/`[NEEDS-HW-TEST]` as hypotheses — run a DIAGNOSTIC reproducer on the actual
+licensed install before relying on them in a VERIFIED run. The exact `HeedsSolver` CLI flag string and the
 literal PyOptiSLang batch-calibration signature are install-specific; confirm them from the tool's own help/logs.

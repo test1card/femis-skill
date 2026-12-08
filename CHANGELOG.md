@@ -1,10 +1,26 @@
 # Changelog
 
-## Unreleased
+## [1.1.0] - 2026-12-08
 
-- Added a verified-depth map to make the current evidence boundary explicit.
-- Relabeled router claim verdicts from `VALIDATED` to `SOURCE-BACKED` where the evidence is source support rather
-  than an independently reproducible audit.
+Streamlined governance model, hardened GCI verification math, and leaner router.
+
+- Replaced the 4-tier execution-mode bureaucracy with a two-state status model (`DIAGNOSTIC` / `VERIFIED`),
+  5 hard engineering rules, and a minimal run trace (solver version + input/result SHA-256).
+- Removed redundant phrasing/template boilerplate (`claim-templates.md`,
+  `escalation-examples.md`, and multi-file per-run paperwork) while preserving human engineering judgment on
+  physical assumptions (contact type, load case, defeaturing, allowable).
+- Slimmed `SKILL.md` by >2× (~41.9 KB → ~19.8 KB) with a scannable Domain Router Table and a practical Fail-Closed
+  Solver MCP Contract (zero `exec()`/`eval()`, strict path-jail, APDL `/SYS` denylist, real binary result parsing,
+  deterministic `PASS`/`FAIL` validators), retaining all core solver pitfalls and sanity gates.
+- Hardened `scripts/gci.py` and updated `references/vv-uq.md`, `references/meshing-convergence.md`, and
+  `references/claims-validation.md`:
+  - Flagged equal-`r` / 3-grid observed-`p` Asymptotic Ratio degeneracy (`GCI_23 / (r^p * GCI_12) == |f1 / f2|`).
+  - Switched `r^p - 1` to `math.expm1(p * math.log1p((h_coarse - h_fine) / h_fine))` to avoid cancellation as `r -> 1`.
+  - Added `math.isfinite()` validation on all inputs, `r < 1.3` warnings, optional `--formal-order` and `--grid4`
+    checks, and expanded `tests/test_scripts.py` (66 calculator test functions, 83 pytest items total).
+- Added a verified-depth map in `EVIDENCE.md` and relabeled router claim verdicts to `SOURCE-BACKED`.
+- Updated release metadata to `1.1.0` across `SKILL.md`, `.claude-plugin/plugin.json`, `skills_index.json`,
+  `references_index.json`, and `agents/openai.yaml`.
 
 ## v1.0.2 - 2026-06-29
 
