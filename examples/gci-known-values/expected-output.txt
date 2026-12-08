@@ -1,5 +1,5 @@
 refinement ratios     = r21 2.000, r32 2.000
-convergence ratio R   = 0.375  (0<R<1 converging)
+convergence ratio R   = 0.375  (0<R<R_crit=1.000 converging)
 observed order p      = 1.415
 Richardson f_exact    = 304.66
 GCI_fine              = 0.221 %
@@ -7,4 +7,4 @@ GCI_coarse            = 0.588 %
 asymptotic ratio      = 0.9971  (DEGENERATE: = |f1/f2| with 3-grid p; use --formal-order or --grid4)
 QoI change (fine pair)= 0.295 %
 warning               = equal-r (r21 ~= r32) 3-grid asymptotic ratio GCI_23/(r^p*GCI_12) algebraically reduces to |f1/f2| and does NOT prove asymptotic-range convergence; supply --formal-order or a 4th grid.
-verdict               = PASS - converging (0<R<1), p>0, fine-grid GCI small (note: 3-grid AR is algebraically |f1/f2|; confirm p vs --formal-order or a 4th grid).
+verdict               = WARN - converging (0<R<R_crit), p>0, fine-grid GCI small, but 3-grid AR is algebraically |f1/f2|; confirm asymptotic range with --formal-order or --grid4.

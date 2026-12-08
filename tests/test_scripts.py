@@ -52,10 +52,14 @@ def test_gci_fine_value_small():
     assert 0.0 < res["gci_fine_pct"] < 3.0
 
 
-def test_gci_monotone_and_pass_verdict():
+def test_gci_monotone_and_uncorroborated_warn_verdict():
     res = _gci_doc_example()
     assert res["monotonic"] is True
-    assert gci._verdict(res).startswith("PASS")
+    assert res["converging"] is True
+    # Bare 3-grid AR algebraically collapses to |f1/f2| without --formal-order or --grid4,
+    # so verdict MUST NOT print positive PASS — it emits WARN instead.
+    assert gci._verdict(res).startswith("WARN")
+    assert res["status"] == "WARN"
 
 
 def test_gci_richardson_close_to_finest():
@@ -98,11 +102,92 @@ def test_gci_rejects_oscillatory_data():
 
 def test_gci_unequal_ratio_recovers_true_order():
     # f = 100 + h^2 on UNEQUAL ratios (r21=1.5, r32=2): true p=2. The Celik
-    # iterative solve must recover ~2 (the equal-ratio shortcut gives ~4.16).
-    res = gci.gci(1.0, 101.0, 1.5, 102.25, 3.0, 109.0)
-    assert res["observed_order_p"] == pytest.approx(2.0, abs=0.05)
+    # monotonic bracketed solve must recover 2.0 (equal-ratio shortcut gives ~4.16).
+    res = gci.gci(1.0, 101.0, 1.5, 102.25, 3.0, 109.0, formal_order=2.0)
+    assert res["observed_order_p"] == pytest.approx(2.0, abs=1e-9)
+    assert res["richardson_f_exact"] == pytest.approx(100.0, abs=1e-9)
     assert res["converging"] is True
     assert gci._verdict(res).startswith("PASS")
+    assert res["status"] == "PASS"
+
+    # Without formal_order or 4th grid, 3-grid AR is degenerate -> WARN, never PASS.
+    res_uncorrob = gci.gci(1.0, 101.0, 1.5, 102.25, 3.0, 109.0)
+    assert res_uncorrob["asymptotic_ratio_degenerate"] is True
+    assert gci._verdict(res_uncorrob).startswith("WARN")
+
+
+def test_gci_unequal_ratio_sqrt_h_exact_p_half():
+    # P1-5/6 regression: phi = 10 + sqrt(h) on h = [1, 2, 3] -> r21=2.0, r32=1.5.
+    # R = e21/e32 = 1.303225 < R_crit = ln(2)/ln(1.5) = 1.709511 -> strictly converging, p = 0.5!
+    import math
+    res = gci.gci(1.0, 10.0 + math.sqrt(1.0), 2.0, 10.0 + math.sqrt(2.0), 3.0, 10.0 + math.sqrt(3.0))
+    assert res["r_crit"] == pytest.approx(math.log(2.0) / math.log(1.5), rel=1e-12)
+    assert res["converging"] is True
+    assert res["valid"] is True
+    assert res["observed_order_p"] == pytest.approx(0.5, abs=1e-9)
+    assert res["richardson_f_exact"] == pytest.approx(10.0, abs=1e-9)
+    assert not gci._verdict(res).startswith("REJECT")
+
+    # Small-amplitude sqrt(h) with formal_order=0.5 passes mesh-independence band cleanly.
+    res_pass = gci.gci(
+        1.0, 10.0 + 0.01 * math.sqrt(1.0),
+        2.0, 10.0 + 0.01 * math.sqrt(2.0),
+        3.0, 10.0 + 0.01 * math.sqrt(3.0),
+        formal_order=0.5,
+    )
+    assert res_pass["observed_order_p"] == pytest.approx(0.5, abs=1e-9)
+    assert res_pass["richardson_f_exact"] == pytest.approx(10.0, abs=1e-9)
+    assert res_pass["status"] == "PASS"
+
+
+def test_gci_zero_signal_is_inconclusive_and_exits_nonzero(capsys):
+    res = gci.gci(1.0, 10.0, 1.5, 10.0, 2.25, 10.0)
+    assert res["regime"] == "zero_signal"
+    assert res["status"] == "INCONCLUSIVE"
+    assert res["valid"] is False
+    assert gci._verdict(res).startswith("INCONCLUSIVE")
+
+    rc = gci.main(["1.0", "10.0", "1.5", "10.0", "2.25", "10.0"])
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "INCONCLUSIVE" in out
+
+    # Zero-signal WITH --formal-order must not raise TypeError in CLI formatting.
+    rc_fo = gci.main(["1", "10", "2", "10", "4", "10", "--formal-order", "2"])
+    out_fo = capsys.readouterr().out
+    assert rc_fo == 1
+    assert "INCONCLUSIVE" in out_fo
+    assert "n/a" in out_fo
+
+
+def test_gci_small_unit_qoi_is_scale_invariant():
+    # Unit-invariance regression: 1e-12 scaled QoIs must recover p=2, not zero_signal.
+    res_small = gci.gci(1.0, 1.01e-12, 2.0, 1.04e-12, 4.0, 1.16e-12, formal_order=2.0)
+    res_unit = gci.gci(1.0, 1.01, 2.0, 1.04, 4.0, 1.16, formal_order=2.0)
+    assert res_small["regime"] != "zero_signal"
+    assert res_small["observed_order_p"] == pytest.approx(2.0, abs=1e-9)
+    assert res_small["status"] == res_unit["status"] == "FAIL"
+    assert res_small["gci_fine_pct"] == pytest.approx(res_unit["gci_fine_pct"], rel=1e-9)
+
+
+def test_gci_cli_reject_and_fail_return_exit_code_2(capsys):
+    # P2-6a regression: oscillatory [10, 11, 10.5] on [1, 2, 3] must return REJECT with exit code 2!
+    rc_osc = gci.main(["1", "10", "2", "11", "3", "10.5"])
+    out_osc = capsys.readouterr().out
+    assert rc_osc == 2
+    assert "verdict               = REJECT" in out_osc
+
+    # Divergent R >= R_crit: h=[1,2,3], R_crit=1.7095, R=2.0 -> REJECT, exit code 2!
+    rc_div = gci.main(["1", "10", "2", "12", "3", "13"])
+    out_div = capsys.readouterr().out
+    assert rc_div == 2
+    assert "verdict               = REJECT" in out_div
+
+    # Converging but large GCI -> FAIL, exit code 2!
+    rc_fail = gci.main(["1", "11", "2", "14", "4", "26", "--formal-order", "2.0"])
+    out_fail = capsys.readouterr().out
+    assert rc_fail == 2
+    assert "verdict               = FAIL" in out_fail
 
 
 def test_gci_equal_r_flags_asymptotic_ratio_degeneracy():
