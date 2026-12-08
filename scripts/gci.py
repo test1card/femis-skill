@@ -5,29 +5,35 @@ Grid Convergence Index (GCI) — Roache / ASME V&V 20 / Celik et al. 2008.
 Quantifies discretization uncertainty from >=3 systematically refined meshes (or
 time steps) tracking ONE scalar QoI. Use it as the mesh/time-step convergence
 gate before reporting a final QoI: accept ONLY when refinement is monotonically
-CONVERGING (Roache convergence ratio 0 < R < 1), observed order p is sane (p > 0,
-consistent with the formal order), refinement ratios satisfy r >= 1.3, and the
-fine-grid GCI is small (~1-3%).
+CONVERGING (Roache convergence ratio 0 < R < R_crit = ln(r21)/ln(r32)), observed
+order p is sane (p > 0, corroborated against --formal-order or --grid4),
+refinement ratios satisfy r >= 1.3, and the fine-grid GCI is small (~1-3%).
 
 ASYMPTOTIC RATIO DEGENERACY WARNING:
   When p is solved from the same 3 grids (especially for equal refinement ratios
   r21 == r32, and in general for the exact 3-grid Celik observed order on
   monotone data), GCI_23 / (r21^p * GCI_12) algebraically reduces to |f1 / f2|.
   That ratio near 1.0 therefore does NOT prove asymptotic-range convergence!
-  To check asymptotic-range behavior genuinely, pass --formal-order P (comparing
-  observed p against formal order and evaluating AR at p_formal) and/or supply a
-  4th grid (--grid4 h4 f4) to verify p_123 ~= p_234.
+  Without --formal-order or --grid4 corroboration, the verdict is capped at WARN
+  (never PASS). To confirm asymptotic-range behavior genuinely, pass
+  --formal-order P (comparing observed p against formal order and evaluating AR
+  at p_formal) and/or supply a 4th grid (--grid4 h4 f4) to verify p_123 ~= p_234.
 
-REJECTED, never PASSED:
-  * R <= 0  -> oscillatory (the QoI swings either side of the limit).
-  * R >= 1  -> DIVERGING: the QoI change GROWS as the mesh refines, so it is not
-              approaching a limit. A small/positive GCI here is meaningless.
+REJECTED / INCONCLUSIVE, never PASSED:
+  * f1 == f2 == f3 -> INCONCLUSIVE (zero signal; p and GCI are undefined).
+  * R <= 0         -> REJECT: oscillatory (QoI swings either side of the limit).
+  * R >= R_crit    -> REJECT: DIVERGING or zero-order (no positive p exists).
 A negative/non-finite/garbage uncertainty is never a PASS.
 
-Handles UNEQUAL refinement ratios via the Celik (2008) fixed-point solve for p
-(reduces exactly to the closed form ln|e32/e21|/ln(r) when r21 == r32) and uses
-math.expm1(p * math.log1p((h_coarse - h_fine) / h_fine)) to avoid catastrophic
-cancellation as r -> 1.
+Exit codes:
+  0 : PASS, WARN, or MARGINAL
+  1 : INCONCLUSIVE (e.g., zero signal f1 == f2 == f3)
+  2 : REJECT, FAIL, or invalid input arguments
+
+Handles UNEQUAL refinement ratios via exact monotonic bracketed root-finding for
+the Celik (2008) equation (reduces exactly to ln|e32/e21|/ln(r) when r21 == r32)
+and uses math.expm1(p * math.log1p((h_coarse - h_fine) / h_fine)) to avoid
+catastrophic cancellation as r -> 1.
 
 Stdlib only. Usage:
     python gci.py h1 f1 h2 f2 h3 f3 [--formal-order P] [--fs FS] [--grid4 h4 f4]
@@ -46,6 +52,16 @@ MIN_RECOMMENDED_RATIO = 1.3
 EQUAL_RATIO_REL_TOL = 0.05
 FORMAL_ORDER_REL_TOL = 0.25
 FOUR_GRID_ORDER_REL_TOL = 0.25
+ZERO_SIGNAL_EPS = 1e-12
+
+EXIT_CODES = {
+    "PASS": 0,
+    "WARN": 0,
+    "MARGINAL": 0,
+    "INCONCLUSIVE": 1,
+    "FAIL": 2,
+    "REJECT": 2,
+}
 
 
 def _validate_finite(name: str, value: float) -> float:
@@ -57,66 +73,88 @@ def _validate_finite(name: str, value: float) -> float:
     return val
 
 
-def _solve_order(r21, r32, e21, e32, tol=1e-10, itmax=200, lnr21=None, lnr32=None):
-    """Observed order p via the Celik (2008) fixed-point iteration, valid for
-    unequal ratios:  p = |ln|e32/e21| + q(p)| / ln(r21),
-        q(p) = ln((r21**p - s)/(r32**p - s)),  s = sign(e32/e21).
-    Uses expm1(p * ln(r)) when s == +1 to avoid catastrophic cancellation as r -> 1.
-    For r21 == r32, q == 0 and p reduces to the closed form. Returns (p, s,
-    converged). p is reported as a magnitude (Celik convention); the CALLER must
-    gate on the convergence ratio R, not on p alone (a diverging series also has
-    a positive p).
+def _log_expm1(x: float) -> float:
+    """Compute log(exp(x) - 1) accurately for all x > 0 without cancellation or overflow."""
+    if x <= 0.0 or not isfinite(x):
+        raise ValueError(f"_log_expm1 requires finite x > 0, got {x!r}")
+    if x < 50.0:
+        return log(expm1(x))
+    return x + log1p(-exp(-x))
+
+
+def _solve_order(r21, r32, e21, e32, tol=1e-14, itmax=120, lnr21=None, lnr32=None):
+    """Exact Celik (2008) observed order p > 0 via monotonic bracketed bisection.
+
+    Solves F(p) = p*ln(r21) + ln(expm1(p*ln(r32))) - ln(expm1(p*ln(r21))) - ln(|e32/e21|) = 0.
+    For monotonic convergence (e21 and e32 same sign, and 0 < e21/e32 < ln(r21)/ln(r32)),
+    F(p) is strictly increasing on (0, +inf) with a unique positive root.
+    For r21 == r32, reduces exactly to ln(|e32/e21|) / ln(r21).
+    Returns (p, s, converged).
     """
+    if e21 == 0.0 or e32 == 0.0:
+        return float("nan"), 1.0, False
     ratio = e32 / e21
     s = copysign(1.0, ratio)  # +1 monotone, -1 oscillatory
-    a = abs(ratio)
-    if a == 0.0:
-        return 0.0, s, True
     lnr21 = log(r21) if lnr21 is None else lnr21
     lnr32 = log(r32) if lnr32 is None else lnr32
-    ln_a = log(a)
-    p = abs(ln_a) / lnr21  # initial guess (closed form)
-    converged = False
+    r_crit = lnr21 / lnr32
+    R = e21 / e32
+
+    if s <= 0.0 or not (0.0 < R < r_crit):
+        return float("nan"), s, False
+
+    target = log(abs(ratio))
+    if abs(r21 - r32) <= 1e-12 * max(r21, r32):
+        p = target / lnr21
+        return p, s, (isfinite(p) and p > 0.0)
+
+    def f_obj(p_val: float) -> float:
+        return p_val * lnr21 + _log_expm1(p_val * lnr32) - _log_expm1(p_val * lnr21) - target
+
+    lo = 1e-12
+    while f_obj(lo) >= 0.0:
+        lo *= 0.1
+        if lo < 1e-300:
+            return float("nan"), s, False
+
+    hi = max(1.0, target / lnr32 + 1.0)
+    while f_obj(hi) <= 0.0:
+        hi *= 2.0
+        if hi > 1e6:
+            return float("nan"), s, False
+
     for _ in range(itmax):
-        try:
-            if s > 0.0:
-                num = expm1(p * lnr21)
-                den = expm1(p * lnr32)
-            else:
-                num = exp(p * lnr21) + 1.0
-                den = exp(p * lnr32) + 1.0
-            if num <= 0.0 or den <= 0.0 or not (isfinite(num) and isfinite(den)):
-                break
-            q = log(num / den)
-        except (ValueError, ZeroDivisionError, OverflowError):
-            break  # argument went non-positive or overflowed -> stop fixed point
-        p_new = abs(ln_a + q) / lnr21
-        p_new = 0.5 * (p_new + p)  # light damping to tame fixed-point oscillation
-        if not isfinite(p_new):
-            break
-        if abs(p_new - p) < tol:
-            p = p_new
-            converged = True
-            break
-        p = p_new
-    return p, s, converged
+        mid = 0.5 * (lo + hi)
+        val = f_obj(mid)
+        if not isfinite(val):
+            return float("nan"), s, False
+        if abs(val) <= tol or (hi - lo) <= tol * max(1.0, abs(mid)):
+            return mid, s, True
+        if val < 0.0:
+            lo = mid
+        else:
+            hi = mid
+
+    return 0.5 * (lo + hi), s, True
 
 
 def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None):
-    """Return a dict with the Roache convergence ratio R, observed order p,
-    Richardson extrapolate, the two GCIs, the asymptotic-range ratio, degeneracy
-    and refinement-ratio diagnostics, optional formal-order / 4-grid checks, and
-    validity flags. Grids ordered fine->coarse.
+    """Return a dict with the Roache convergence ratio R, R_crit = ln(r21)/ln(r32),
+    observed order p, Richardson extrapolate, the two GCIs, asymptotic-range ratio,
+    degeneracy and refinement-ratio diagnostics, optional formal-order / 4-grid checks,
+    machine-readable status, and validity flags. Grids ordered fine->coarse.
 
     Key flags the verdict honours:
-      convergence_ratio_R         : e21/e32. 0<R<1 converging; R<=0 oscillatory; R>=1 diverging.
-      converging                  : 0 < R < 1.
-      order_converged             : the p fixed-point converged.
+      convergence_ratio_R         : e21/e32. 0<R<R_crit converging; R<=0 oscillatory; R>=R_crit diverging.
+      r_crit                      : ln(r21)/ln(r32), exact monotonic convergence upper bound on R.
+      converging                  : 0 < R < r_crit.
+      order_converged             : the p solver converged.
       equal_refinement_ratio      : |r21 - r32| / max(r21, r32) <= 0.05.
       asymptotic_ratio_degenerate : True when 3-grid AR algebraically collapses to |f1/f2|.
       small_refinement_ratio      : True when r21 < 1.3 or r32 < 1.3.
       warnings                    : list of diagnostic warning strings.
       valid                       : converging AND p>0 AND GCIs finite & positive.
+      status                      : PASS | WARN | MARGINAL | INCONCLUSIVE | FAIL | REJECT.
     """
     h1 = _validate_finite("h1", h1)
     f1 = _validate_finite("f1", f1)
@@ -148,44 +186,88 @@ def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None):
     r32 = h3 / h2
     lnr21 = log1p((h2 - h1) / h1)
     lnr32 = log1p((h3 - h2) / h2)
+    r_crit = lnr21 / lnr32
     e21 = f2 - f1
     e32 = f3 - f2
+
+    equal_refinement_ratio = abs(r21 - r32) / max(r21, r32) <= EQUAL_RATIO_REL_TOL
+    small_refinement_ratio = (r21 < MIN_RECOMMENDED_RATIO) or (r32 < MIN_RECOMMENDED_RATIO)
+
+    # Zero signal (f1 == f2 == f3 within ZERO_SIGNAL_EPS) -> INCONCLUSIVE, never PASS!
+    if abs(e21) <= ZERO_SIGNAL_EPS and abs(e32) <= ZERO_SIGNAL_EPS:
+        res_zero = {
+            "regime": "zero_signal",
+            "convergence_ratio_R": float("nan"),
+            "r_crit": r_crit,
+            "converging": False,
+            "observed_order_p": float("nan"),
+            "order_converged": False,
+            "richardson_f_exact": float("nan"),
+            "gci_fine_pct": float("nan"),
+            "gci_coarse_pct": float("nan"),
+            "asymptotic_ratio": float("nan"),
+            "asymptotic_ratio_degenerate": True,
+            "equal_refinement_ratio": equal_refinement_ratio,
+            "small_refinement_ratio": small_refinement_ratio,
+            "formal_order": formal_order,
+            "order_relative_error": None,
+            "asymptotic_ratio_formal": None,
+            "formal_order_consistent": None,
+            "four_grid": None,
+            "warnings": [
+                "All grid differences are within zero tolerance (f1 == f2 == f3); "
+                "observed order p and GCI are undefined (INCONCLUSIVE)."
+            ],
+            "monotonic": False,
+            "valid": False,
+            "qoi_change_21_pct": 0.0,
+            "r21": r21,
+            "r32": r32,
+        }
+        res_zero["status"] = _status_from_verdict(_verdict(res_zero))
+        return res_zero
+
     if e21 == 0.0:
         raise ValueError("f1 == f2: QoI already mesh-independent (or duplicate grids).")
 
-    # Roache convergence ratio: the single most important diagnostic.
+    # Exact Roache / Celik monotonic convergence criterion for general (possibly unequal) r:
+    # 0 < R < R_crit = ln(r21) / ln(r32).
     R = float("inf") if e32 == 0.0 else e21 / e32
-    converging = 0.0 < R < 1.0
+    converging = 0.0 < R < r_crit
     p, _s, order_converged = _solve_order(
         r21, r32, e21, e32, lnr21=lnr21, lnr32=lnr32
     )
 
-    try:
-        denom_21 = expm1(p * lnr21)
-        rp = 1.0 + denom_21
-    except OverflowError:
-        denom_21 = float("inf")
-        rp = float("inf")
+    if converging and order_converged and isfinite(p) and p > 0.0:
+        try:
+            denom_21 = expm1(p * lnr21)
+            rp = 1.0 + denom_21
+        except OverflowError:
+            denom_21 = float("inf")
+            rp = float("inf")
 
-    try:
-        denom_32 = expm1(p * lnr32)
-    except OverflowError:
-        denom_32 = float("inf")
+        try:
+            denom_32 = expm1(p * lnr32)
+        except OverflowError:
+            denom_32 = float("inf")
+    else:
+        denom_21 = float("nan")
+        denom_32 = float("nan")
+        rp = float("nan")
 
     # Cancellation-safe Richardson extrapolation: (r^p*f1 - f2)/(r^p - 1) == f1 + (f1 - f2)/(r^p - 1)
-    f_exact = (f1 + (f1 - f2) / denom_21) if (denom_21 != 0.0 and isfinite(denom_21)) else float("nan")
+    f_exact = (f1 + (f1 - f2) / denom_21) if (isfinite(denom_21) and denom_21 != 0.0) else float("nan")
     eps21 = abs(e21 / f1) if f1 != 0.0 else float("inf")
     eps32 = abs(e32 / f2) if f2 != 0.0 else float("inf")
-    gci_fine = (Fs * eps21 / denom_21) if (denom_21 > 0.0 and isfinite(denom_21)) else float("nan")
-    gci_coarse = (Fs * eps32 / denom_32) if (denom_32 > 0.0 and isfinite(denom_32)) else float("nan")
+    gci_fine = (Fs * eps21 / denom_21) if (isfinite(denom_21) and denom_21 > 0.0) else float("nan")
+    gci_coarse = (Fs * eps32 / denom_32) if (isfinite(denom_32) and denom_32 > 0.0) else float("nan")
     denom_ar = rp * gci_fine
     asymptotic_ratio = (
         (gci_coarse / denom_ar)
-        if (denom_ar != 0.0 and isfinite(denom_ar) and isfinite(gci_coarse))
+        if (isfinite(denom_ar) and denom_ar != 0.0 and isfinite(gci_coarse))
         else float("nan")
     )
 
-    equal_refinement_ratio = abs(r21 - r32) / max(r21, r32) <= EQUAL_RATIO_REL_TOL
     f_ratio = abs(f1 / f2) if f2 != 0.0 else float("nan")
     ar_matches_f_ratio = (
         converging
@@ -195,8 +277,6 @@ def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None):
         and abs(asymptotic_ratio - f_ratio) <= 1e-3 * max(1.0, abs(f_ratio))
     )
     asymptotic_ratio_degenerate = bool(equal_refinement_ratio or ar_matches_f_ratio)
-
-    small_refinement_ratio = (r21 < MIN_RECOMMENDED_RATIO) or (r32 < MIN_RECOMMENDED_RATIO)
 
     warnings: list[str] = []
     if small_refinement_ratio:
@@ -219,8 +299,13 @@ def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None):
     asymptotic_ratio_formal = None
     formal_order_consistent = None
     if formal_order is not None:
-        order_relative_error = abs(p - formal_order) / formal_order
-        formal_order_consistent = converging and order_converged and (order_relative_error <= FORMAL_ORDER_REL_TOL)
+        order_relative_error = abs(p - formal_order) / formal_order if isfinite(p) else float("nan")
+        formal_order_consistent = (
+            converging
+            and order_converged
+            and isfinite(order_relative_error)
+            and (order_relative_error <= FORMAL_ORDER_REL_TOL)
+        )
         try:
             d21_f = expm1(formal_order * lnr21)
             d32_f = expm1(formal_order * lnr32)
@@ -233,7 +318,7 @@ def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None):
             )
         except OverflowError:
             asymptotic_ratio_formal = float("nan")
-        if converging and order_relative_error > FORMAL_ORDER_REL_TOL:
+        if converging and isfinite(order_relative_error) and order_relative_error > FORMAL_ORDER_REL_TOL:
             warnings.append(
                 f"observed order p={p:.3f} deviates {100.0 * order_relative_error:.1f}% from "
                 f"formal order {formal_order:.3f} (threshold {100.0 * FORMAL_ORDER_REL_TOL:.0f}%)."
@@ -252,7 +337,7 @@ def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None):
         else:
             coarse_res = gci(h2, f2, h3, f3, h4, f4, Fs=Fs)
             p_234 = coarse_res["observed_order_p"]
-            denom_p = max(abs(p), abs(p_234))
+            denom_p = max(abs(p), abs(p_234)) if (isfinite(p) and isfinite(p_234)) else 0.0
             rel_diff = (abs(p - p_234) / denom_p) if denom_p > 0.0 else float("nan")
             consistent = (
                 converging
@@ -274,6 +359,13 @@ def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None):
                     f"(converging_234={coarse_res['converging']})."
                 )
 
+    if R <= 0.0:
+        regime = "oscillatory"
+    elif R >= r_crit:
+        regime = "divergent"
+    else:
+        regime = "monotonic_convergent"
+
     valid = (
         converging
         and isfinite(p)
@@ -283,8 +375,10 @@ def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None):
         and isfinite(gci_coarse)
         and gci_coarse > 0.0
     )
-    return {
+    res = {
+        "regime": regime,
         "convergence_ratio_R": R,
+        "r_crit": r_crit,
         "converging": converging,
         "observed_order_p": p,
         "order_converged": order_converged,
@@ -307,18 +401,37 @@ def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None):
         "r21": r21,
         "r32": r32,
     }
+    res["status"] = _status_from_verdict(_verdict(res))
+    return res
+
+
+def _status_from_verdict(verdict_text: str) -> str:
+    """Extract canonical machine-readable status token from a verdict string."""
+    token = verdict_text.split(" ", 1)[0].strip().upper()
+    if token in EXIT_CODES:
+        return token
+    return "FAIL"
 
 
 def _verdict(res):
+    if res.get("regime") == "zero_signal":
+        return (
+            "INCONCLUSIVE - all grid differences are zero (f1 == f2 == f3); "
+            "observed order p and GCI are undefined."
+        )
     R = res["convergence_ratio_R"]
+    r_crit = res.get("r_crit", 1.0)
     # Reject non-converging data FIRST — a small/positive GCI is meaningless there.
     if R <= 0.0:
         return ("REJECT - non-monotone (oscillatory) refinement (R<=0); the QoI swings either side of the "
                 "limit. GCI invalid; add a finer grid / fix the model.")
-    if R >= 1.0:
-        return (f"REJECT - DIVERGING under refinement (convergence ratio R={R:.3f} >= 1): the QoI change GROWS "
-                "as the mesh refines, so it is not approaching a limit. Do NOT report a GCI; fix the model / add grids.")
-    if not res["valid"] or res["observed_order_p"] <= 0.0:
+    if R >= r_crit:
+        return (
+            f"REJECT - DIVERGING or zero-order under refinement "
+            f"(convergence ratio R={R:.3f} >= R_crit={r_crit:.3f}): no positive observed order p exists. "
+            "Do NOT report a GCI; fix the model / add grids."
+        )
+    if not res["valid"] or not isfinite(res["observed_order_p"]) or res["observed_order_p"] <= 0.0:
         return (f"REJECT - not in the asymptotic range (p={res['observed_order_p']:.3f}); GCI not meaningful.")
     if not res["order_converged"]:
         return "MARGINAL - order-of-accuracy iteration did not converge; treat p (and the GCI) with caution."
@@ -356,13 +469,13 @@ def _verdict(res):
         or (four_grid is not None and four_grid["consistent"])
     )
     if corroborated:
-        return "PASS - converging (0<R<1), fine-grid GCI small, and observed order corroborated."
+        return "PASS - converging (0<R<R_crit), fine-grid GCI small, and observed order corroborated."
     if res.get("asymptotic_ratio_degenerate"):
         return (
-            "PASS - converging (0<R<1), p>0, fine-grid GCI small "
-            "(note: 3-grid AR is algebraically |f1/f2|; confirm p vs --formal-order or a 4th grid)."
+            "WARN - converging (0<R<R_crit), p>0, fine-grid GCI small, "
+            "but 3-grid AR is algebraically |f1/f2|; confirm asymptotic range with --formal-order or --grid4."
         )
-    return "PASS - converging (0<R<1), p>0, fine-grid GCI small, and in the asymptotic range."
+    return "PASS - converging (0<R<R_crit), p>0, fine-grid GCI small, and in the asymptotic range."
 
 
 def _parse_cli(argv):
@@ -422,7 +535,7 @@ def main(argv):
         print(f"error: {e}")
         return 2
     print(f"refinement ratios     = r21 {res['r21']:.3f}, r32 {res['r32']:.3f}")
-    print(f"convergence ratio R   = {res['convergence_ratio_R']:.3f}  (0<R<1 converging)")
+    print(f"convergence ratio R   = {res['convergence_ratio_R']:.3f}  (0<R<R_crit={res['r_crit']:.3f} converging)")
     print(f"observed order p      = {res['observed_order_p']:.3f}"
           f"{'' if res['order_converged'] else '  (iteration NOT converged)'}")
     print(f"Richardson f_exact    = {res['richardson_f_exact']:.5g}")
@@ -450,8 +563,10 @@ def main(argv):
         )
     for w in res["warnings"]:
         print(f"warning               = {w}")
-    print(f"verdict               = {_verdict(res)}")
-    return 0
+    verdict = _verdict(res)
+    status = _status_from_verdict(verdict)
+    print(f"verdict               = {verdict}")
+    return EXIT_CODES[status]
 
 
 if __name__ == "__main__":
