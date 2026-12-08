@@ -152,6 +152,23 @@ def test_gci_zero_signal_is_inconclusive_and_exits_nonzero(capsys):
     assert rc == 1
     assert "INCONCLUSIVE" in out
 
+    # Zero-signal WITH --formal-order must not raise TypeError in CLI formatting.
+    rc_fo = gci.main(["1", "10", "2", "10", "4", "10", "--formal-order", "2"])
+    out_fo = capsys.readouterr().out
+    assert rc_fo == 1
+    assert "INCONCLUSIVE" in out_fo
+    assert "n/a" in out_fo
+
+
+def test_gci_small_unit_qoi_is_scale_invariant():
+    # Unit-invariance regression: 1e-12 scaled QoIs must recover p=2, not zero_signal.
+    res_small = gci.gci(1.0, 1.01e-12, 2.0, 1.04e-12, 4.0, 1.16e-12, formal_order=2.0)
+    res_unit = gci.gci(1.0, 1.01, 2.0, 1.04, 4.0, 1.16, formal_order=2.0)
+    assert res_small["regime"] != "zero_signal"
+    assert res_small["observed_order_p"] == pytest.approx(2.0, abs=1e-9)
+    assert res_small["status"] == res_unit["status"] == "FAIL"
+    assert res_small["gci_fine_pct"] == pytest.approx(res_unit["gci_fine_pct"], rel=1e-9)
+
 
 def test_gci_cli_reject_and_fail_return_exit_code_2(capsys):
     # P2-6a regression: oscillatory [10, 11, 10.5] on [1, 2, 3] must return REJECT with exit code 2!

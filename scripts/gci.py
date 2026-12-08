@@ -193,8 +193,11 @@ def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None):
     equal_refinement_ratio = abs(r21 - r32) / max(r21, r32) <= EQUAL_RATIO_REL_TOL
     small_refinement_ratio = (r21 < MIN_RECOMMENDED_RATIO) or (r32 < MIN_RECOMMENDED_RATIO)
 
-    # Zero signal (f1 == f2 == f3 within ZERO_SIGNAL_EPS) -> INCONCLUSIVE, never PASS!
-    if abs(e21) <= ZERO_SIGNAL_EPS and abs(e32) <= ZERO_SIGNAL_EPS:
+    # Scale-aware zero signal check: unit-invariant so small-unit QoIs (e.g. 1e-12 m)
+    # retain genuine refinement signals while exact/roundoff ties return INCONCLUSIVE.
+    scale = max(abs(f1), abs(f2), abs(f3))
+    zero_tol = ZERO_SIGNAL_EPS * scale
+    if abs(e21) <= zero_tol and abs(e32) <= zero_tol:
         res_zero = {
             "regime": "zero_signal",
             "convergence_ratio_R": float("nan"),
@@ -549,10 +552,14 @@ def main(argv):
     print(f"asymptotic ratio      = {res['asymptotic_ratio']:.4f}  {ar_note}")
     print(f"QoI change (fine pair)= {res['qoi_change_21_pct']:.3f} %")
     if res["formal_order"] is not None:
+        rel_err = res["order_relative_error"]
+        ar_formal = res["asymptotic_ratio_formal"]
+        rel_s = f"{100.0 * rel_err:.1f} %" if rel_err is not None and isfinite(rel_err) else "n/a"
+        arf_s = f"{ar_formal:.4f}" if ar_formal is not None and isfinite(ar_formal) else "n/a"
         print(
             f"formal order check    = p_formal {res['formal_order']:.3f}, "
-            f"|p-p_f|/p_f = {100.0 * res['order_relative_error']:.1f} %, "
-            f"AR(p_formal) = {res['asymptotic_ratio_formal']:.4f}"
+            f"|p-p_f|/p_f = {rel_s}, "
+            f"AR(p_formal) = {arf_s}"
         )
     if res["four_grid"] is not None:
         fg = res["four_grid"]

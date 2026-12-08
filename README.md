@@ -152,7 +152,7 @@ skills_index.json                 # master machine-readable manifest (router, re
 references_index.json             # machine-readable index of references/ (file → title)
 tests/
   test_examples.py                # keeps examples runnable and expected outputs synchronized
-  test_scripts.py                 # 69 pytest calculator tests across the 6 helper scripts (known-good values + error paths)
+  test_scripts.py                 # 70 pytest calculator tests across the 6 helper scripts (known-good values + error paths)
   test_eval_scoring.py            # scorer regression tests, including numeric ground-truth matching
   test_provenance_coverage.py     # keeps provenance coverage table generated from references/*.md
   test_skill_metadata.py          # validates SKILL.md YAML frontmatter and required discovery metadata
@@ -163,7 +163,7 @@ tests/
 Progressive disclosure: `SKILL.md` stays lean (a routing layer); the agent loads a `references/` file only when
 that topic is in play.
 
-The `scripts/` are covered by 69 calculator test functions in `tests/test_scripts.py` (86 collected pytest items
+The `scripts/` are covered by 70 calculator test functions in `tests/test_scripts.py` (87 collected pytest items
 total across all test modules), covering calculators, examples, `SKILL.md` metadata, the eval scorer, and the
 provenance coverage table. CI runs the suite across Python 3.10–3.13, so the runnable calculators, examples, skill
 entrypoint, eval harness, and evidence dashboard stay checked.
