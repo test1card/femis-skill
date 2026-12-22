@@ -14,7 +14,7 @@
     {
       "file": "references/ansys-thermal-contact-pitfalls.md",
       "title": "Ansys Mechanical — Headless Fix for Thermally-Inert Structural Contacts (CONTA174)",
-      "lines": 659
+      "lines": 661
     },
     {
       "file": "references/buckling-stability.md",
@@ -48,8 +48,8 @@
     },
     {
       "file": "references/driving-live-sessions.md",
-      "title": "Driving live solver sessions — the inspect → step → re-inspect discipline",
-      "lines": 95
+      "title": "Driving live solver & MCP sessions — the inspect → step → re-inspect discipline",
+      "lines": 121
     },
     {
       "file": "references/dynamics-nvh-acoustics.md",
@@ -119,12 +119,12 @@
     {
       "file": "references/pymechanical-headless.md",
       "title": "PyMechanical / Workbench headless automation — debugged gotchas",
-      "lines": 119
+      "lines": 122
     },
     {
       "file": "references/software-landscape.md",
       "title": "CAE Software Landscape & Selection Brief",
-      "lines": 222
+      "lines": 228
     },
     {
       "file": "references/solver-numerics.md",

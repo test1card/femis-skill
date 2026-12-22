@@ -1,7 +1,7 @@
 {
   "name": "femis",
   "icon": "./assets/brand/femis-mark-512.png",
-  "description": "Turns an AI coding agent into a disciplined finite-element analyst. Encodes the full CAE workflow (idealization -> meshing -> connections -> solve controls -> convergence -> GCI mesh independence -> V&V), headless/batch automation recipes, result-parsing gotchas, and human engineering checkpoints with visual review across Ansys, Simcenter, Thermal Desktop, Abaqus, LS-DYNA, MSC Nastran, COMSOL, OpenFOAM and more.",
+  "description": "Practical CAE playbook, solver field notes, and tested Python calculators for engineers and AI coding agents: part/material & BC alignment, defeaturing, visual checkpoints, GCI mesh convergence, and V&V across Ansys, Simcenter, Abaqus, Nastran, LS-DYNA, COMSOL, OpenFOAM, CalculiX, Elmer, and Thermal Desktop.",
   "version": "1.2.0",
   "author": {
     "name": "The femis Authors"

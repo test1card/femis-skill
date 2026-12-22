@@ -6,30 +6,29 @@ version: "1.2.0"
 license: Apache-2.0
 entrypoint: SKILL.md
 summary: >-
-  Finite element analysis (FEA / FEM) & CAE governance layer for AI coding agents —
-  structural, thermal, CFD, electromagnetics, vibro-acoustics/NVH, multibody and coupled
-  multiphysics across Ansys, Abaqus, Nastran, LS-DYNA, COMSOL, OpenFOAM, Simcenter and
-  Thermal Desktop. It governs engineering claims with a two-state status model (DIAGNOSTIC /
-  VERIFIED), 5 hard engineering rules, GCI mesh-independence and V&V, a fail-closed solver
-  MCP contract, and human engineering checkpoints with visual review — without driving
-  solvers or making final engineering release decisions.
+  Practical finite element analysis (FEA / FEM) and CAE playbook for engineers and AI coding
+  agents — structural, thermal, CFD, electromagnetics, vibro-acoustics/NVH, multibody, and
+  coupled multiphysics across Ansys, Abaqus, Nastran, LS-DYNA, COMSOL, OpenFOAM, Simcenter,
+  CalculiX, Elmer, and Thermal Desktop. Guides part/material and BC alignment, defeaturing,
+  visual checkpoints, GCI mesh convergence, and five verification checks (DIAGNOSTIC / VERIFIED)
+  with small tested Python calculators — while your existing CLI, API, or MCP runs the solver
+  and the engineer makes physical and release decisions.
 keywords:
   - FEA
   - FEM
   - CAE
+  - playbook
   - mesh convergence
   - GCI
   - simulation verification
   - V&V
-  - human engineering judgment
-  - visual review
+  - visual checkpoints
   - headless
 use_when: >-
-  Running, scripting, or automating FEM/CAE analysis; mesh-independence / GCI; verification
-  & validation; choosing elements / solvers / units; parsing .rst/.rth/.op2/.f06; or reviewing
-  boundary conditions, visual contours, and engineering claims.
+  Running, scripting, or reviewing FEM/CAE analyses; checking STEP part materials, boundary
+  conditions, defeaturing, mesh convergence / GCI, units, balances, visual contours, or
+  parsing .rst/.rth/.op2/.f06 outputs.
 pair_with: >-
-  A solver MCP server or executor (ansys/pymapdl-mcp, ansys/pymechanical-mcp,
-  ansys/pyfluent-mcp, Siemens NX/Simcenter MCP, FreeCAD MCP, openPASO, PyAnsys,
-  or an Abaqus / OpenFOAM / CalculiX driver). This skill is the brain; the executor
-  is the hands.
+  Your existing solver CLI, API, or MCP server (ansys/pymapdl-mcp, ansys/pymechanical-mcp,
+  ansys/pyfluent-mcp, FreeCAD MCP, PyAnsys, Abaqus, OpenFOAM, CalculiX, Elmer, Nastran,
+  COMSOL). FEMis provides the engineering playbook and calculators; your driver runs the solver.

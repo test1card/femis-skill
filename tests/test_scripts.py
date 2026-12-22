@@ -786,5 +786,27 @@ def test_hourglass_rejects_length_mismatch():
         hourglass_check.energy_quality([10.0, 20.0], [0.1])
 
 
+def test_hourglass_rejects_non_finite_energy():
+    with pytest.raises(ValueError):
+        hourglass_check.energy_quality([float("inf")], [1000.0])
+    with pytest.raises(ValueError):
+        hourglass_check.energy_quality([100.0], [float("inf")])
+
+
+def test_hourglass_zero_internal_energy_never_passes():
+    nonzero_hg = hourglass_check.energy_quality([0.0], [1.0])
+    assert nonzero_hg["verdict"] == "FAIL"
+    assert nonzero_hg["max_hourglass_internal_pct"] is None
+
+    all_zero = hourglass_check.energy_quality([0.0, 0.0], [0.0, 0.0])
+    assert all_zero["verdict"] == "INCONCLUSIVE"
+    assert all_zero["max_hourglass_internal_pct"] is None
+
+
+def test_hourglass_quasi_static_requires_kinetic_energy():
+    with pytest.raises(ValueError):
+        hourglass_check.energy_quality([100.0], [1.0], quasi_static=True)
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))

@@ -1,87 +1,109 @@
 ---
 name: femis
 description: >-
-  Finite element analysis (FEA / FEM) and CAE governance for AI coding agents:
-  structural, thermal, CFD, electromagnetics, vibro-acoustics/NVH, multibody,
-  coupled multiphysics, mesh convergence, GCI, V&V/UQ, fail-closed solver MCP
-  contracts, and human engineering judgment across Ansys, Abaqus, Nastran,
-  LS-DYNA, COMSOL, OpenFOAM, Simcenter, Thermal Desktop and related solvers.
+  Practical finite element analysis (FEA / FEM) and CAE playbook for engineers
+  and AI coding agents: material/BC alignment, defeaturing, solver field notes,
+  mesh convergence (GCI), V&V/UQ, visual checkpoints, and small tested Python
+  calculators across Ansys, Abaqus, Nastran, LS-DYNA, COMSOL, OpenFOAM,
+  Simcenter, CalculiX, Elmer, and Thermal Desktop.
 license: Apache-2.0
 metadata:
   version: "1.2.0"
 ---
 
-# FEM / CAE — structural · thermal · CFD · multiphysics
+# FEM / CAE — practical playbook (structural · thermal · CFD · multiphysics)
 
-> **This skill governs engineering claims — it does not drive solvers or make final engineering decisions.**
-> Pair it with an executor/MCP (Ansys MAPDL/Mechanical/Fluent MCP, Siemens NX/Simcenter MCP, FreeCAD MCP, openPASO, PyAnsys, or an Abaqus/OpenFOAM/CalculiX driver):
-> the executor runs the model; this skill enforces engineering gates, discretization bounds, and human-judgment boundaries.
-> **This file is the router** — load a file from `references/` only when its topic is in play. Not for pure CAD or closed-form hand calcs.
+> **Practical playbook + field notes + tested calculators for engineers working with AI coding agents.**
+> Your existing CLI, API, or MCP server (Ansys MAPDL/Mechanical/Fluent MCP, FreeCAD MCP, PyAnsys, Abaqus,
+> OpenFOAM, CalculiX, Elmer, Nastran, COMSOL) runs the solver; you choose the physical assumptions and
+> make the engineering decision. **This file is the router** — load a file from `references/` only when
+> its topic is in play. Not for pure CAD or closed-form hand calcs.
 
-## Status model (two states only)
+## Start here (pick the situation)
+
+First identify the **engineering decision, quantity of interest (QoI), and acceptance tolerance**.
+Show what you know about the model, where it came from, and which unresolved choices could change the
+answer — ask the engineer about those choices together.
+
+| Situation | First action |
+|---|---|
+| **New STEP assembly / new model** | Complete the **Before the first solve** tables (materials, BCs, defeaturing) and get sign-off on unresolved physical choices before meshing or solving. |
+| **Modifying an existing model** | State only **what changed** since the last run, which prior checks are invalidated, and ask only about new/changed assumptions — do not re-ask settled choices. |
+| **Reviewing existing results** | Check actual model setup (materials, BCs, areas, units) against the requirement and run the **Five checks** below before relying on any number. |
+
+## Before the first solve
+
+Build two compact tables before meshing or launching (group identical parts/BCs, call out exceptions;
+order open questions by QoI impact — no arbitrary question cap):
+
+1. **Part & material table** — keep *what the part is made of* separate from *where the property curve comes from*:
+
+   | STEP / model part | Spec / engineer source (alloy & condition) | Property table & T-range | Actually assigned in model |
+   |---|---|---|---|
+   | e.g., 30 K shield | Al alloy — confirm grade & temper with engineer | `k(T)`, `cp(T)` source & valid range | Read back from deck + check spot value (e.g. `k(30 K)`) |
+
+   Before solving, read material assignments from element/body properties down to the property table, print
+   a spot check (e.g. `k(30 K)` or `E` with units), and share a body-by-material render. Never silently
+   substitute a different alloy when the spec is missing — you may prepare geometry while waiting for the answer.
+
+2. **BC, contact & defeaturing table** (`BC / contact / assumption ↔ spec source ↔ open question`):
+   - Add a defeaturing row whenever simplifying geometry changes a load path, thermal path, contact area, or
+     radiation view (note overlaps/interferences may be intentional).
+   - Before launch, check the actual tagged faces, side/normal, total area, load integral, axis, sign, units,
+     and material orientation against an independent target. If the actual model conflicts with the spec,
+     show both and pause before launching an expensive solve.
+
+## Working with a solver or MCP
+
+- **Step 0 — discover the environment:** detect solver install, release version, required license, and
+  physical core count (`lscpu` / `nproc` on Linux; `C:\Program Files\ANSYS Inc` / `Win32_Processor` on
+  Windows). Confirm solver flags/APIs against the installed release's `-help`/docs.
+- **Verify headless support & share visual checkpoints:** check which steps run headlessly for the
+  installed version, license, template, and session (e.g. NX `.sim` authoring without a seed or AutoCAD
+  Thermal Desktop still have platform caveats — see `references/platform-commands.md`). Do not pause for
+  sign-off on routine diagnostic iterations; instead share **labeled screenshots or plots in chat** for
+  risky spots (part/material map, defeatured before/after, BC/contact faces, thin-wall/hole meshes, solved
+  contours). If rendering is unavailable, share extracted numeric summaries and state the limitation.
+  **Never overwrite a baseline model or push/merge irreversible changes without explicit human approval.**
+- **Minimal smoke test on new setups:** when authoring a new deck template or changing BC/load syntax,
+  a solver API wrapper, or a result extractor (not on routine parameter tweaks), run a minimal 1-element /
+  2-face analytical check and read back the solver's echoed options from the log (`references/platform-commands.md` §F).
+- **Host/MCP isolation & real outputs:** enforce workspace path-jails, shell-escape blocks (`/SYS`, etc.),
+  and timeout hygiene at the host/driver layer (`references/driving-live-sessions.md`). Always read actual
+  solver outputs (`.rth`, `.rst`, `.op2`, `.odb`, `.out`, `.dat`) rather than trusting exit code 0; keep
+  raw logs out of the prompt.
+- **Compact run note** (keep beside the run, or use `scripts/run_manifest_template.json` for automation):
+  ```text
+  Run: <id> | Solver: <name & version> | Status: DIAGNOSTIC / VERIFIED
+  Objective & QoI: <quantity, fixed location/region, tolerance & units>
+  Materials & BCs: <part -> alloy + property source; key BCs/contacts & areas>
+  Changes since last run: <delta only, or "initial setup">
+  Checks: units=<...>, balance=<...>, QoI=<val +/- unc (gci status)>, basis=<...>
+  Open items / next step: <what still blocks VERIFIED, if anything>
+  ```
+
+## Five checks before relying on a result
+
+Every **VERIFIED** quantity must pass all five applicable checks (otherwise keep it **DIAGNOSTIC**):
+
+1. **Check units.** Where density matters, cross-check 1g mass or hand-calc frequency independently (`scripts/units_check.py`: `gravity_mass_check` / `check_density`). MAPDL `/UNITS` is metadata only.
+2. **Close the relevant balance** — global (`ΣF_applied + ΣR ≈ 0` and `ΣM ≈ 0` about one point in one frame within ~0.1–1% of load scale or a justified absolute tolerance when net load is zero; heat/mass/CFD imbalance < ~1% unless tighter is set) plus one physically meaningful local path check (e.g. junction heat flow or thermal-resistance ΔT scale). Inspect convergence history (iterative residuals or direct algebraic/equilibrium residual). **Exit code 0 alone proves neither.**
+3. **Track the same QoI at a fixed physical location** — fixed coordinate, fixed physical offset (St. Venant), fixed region, or ASME SCL across all grids — never *"N elements away"*. Exclude singular peaks (re-entrant corners, point loads/constraints, weld toes, crack tips): if refinement fails to plateau (monotonic rise alone does not prove a singularity), sample at a fixed physical offset, add the real fillet, or linearize along an SCL; after changing the QoI definition, re-extract across all grids.
+4. **State discretization uncertainty beside each reported QoI**, with units and tolerance. For final/critical use require the GCI checks below for mesh and, where applicable, time step. For exploration/debugging, explicitly label single-mesh limits, ZZ/SPR estimate, or last-refinement delta.
+5. **Check the physical basis.** Compare sign, scale, spatial trend, or thermal/structural resistance against an independent estimate or benchmark. Humans own load basis, material choice, idealization, contact type, and allowables. Reject edge-pinned calibration, validate on held-out data, and re-solve surrogate optima on full physics.
+
+### Reporting status & optional independent review
 
 | Status | Meaning | Mandatory bar | Never |
 |---|---|---|---|
-| **DIAGNOSTIC** | Setup check, conflict or incomplete evidence | State the open issue and next check | Use the number for a design decision |
-| **VERIFIED** | Evidence for the stated quantity and purpose | All **5 rules** below pass for the applicable physics + minimal trace | Extend to other loads, locations, validation or release |
+| **DIAGNOSTIC** | Setup check, conflict, or incomplete evidence | State the open issue and next check | Use the number for a design decision |
+| **VERIFIED** | Evidence for the stated quantity and purpose | All **5 checks** pass + compact run note | Extend to other loads, locations, validation, or release |
 
-**Before solving**, align the requirement with the actual geometry/deck before meshing or launch.
-For a new model, lay out a compact **BC & assumption table** (`BC / assumption ↔ spec source ↔ open question`,
-ordered by QoI impact — no arbitrary cap on questions); add a defeaturing row whenever simplifying
-geometry changes a load path, thermal path, contact area, or radiation view (remember overlaps/interferences
-may be intentional). Before launch, check the actual tagged faces, side/normal, total area, load integral,
-axis, sign, units, and material orientation against an independent target; if they conflict, show both and
-stop before launch. Get the engineer's sign-off on missing physical choices instead of guessing. Apply the
-same check to existing results.
-
-## 5 hard engineering rules (every VERIFIED result must satisfy all five)
-
-1. **Check units.** Where density matters, cross-check 1g mass or hand-calc frequency independently (`scripts/units_check.py`: `gravity_mass_check` / `check_density`). MAPDL `/UNITS` is metadata only.
-2. **Close the relevant balance** (in one global frame: `ΣF_applied + ΣR ≈ 0` and moment balance `ΣM_applied + ΣM_R ≈ 0` about a common point, within ~0.1–1% of the load scale or a justified absolute tolerance when net applied load is zero, via `FSUM`/`PRRSOL`/`SPCFORCES`; heat/mass/CFD imbalances < ~1% by default unless the project sets tighter bounds) and inspect convergence evidence (residual history for iterative solves, equilibrium/algebraic residual for direct solves). **Exit code 0 alone proves neither.**
-3. **Track the same quantity of interest (QoI)** at a **fixed physical coordinate, fixed physical offset (St. Venant), fixed region, or ASME SCL** across all grids — never "N elements away", which moves the sample point as the mesh refines. Exclude singular peaks (re-entrant corners, point loads/constraints, weld toes, crack tips): if refinement fails to plateau (monotonic rise alone does not prove a singularity), sample at a fixed physical offset, add the real fillet, or linearize along an SCL; after changing the QoI definition, re-extract across all grids.
-4. **State discretization uncertainty beside each reported QoI**, with units and the relevant tolerance. For final/critical use require the GCI checks below for mesh and, where applicable, time step. For exploration label a ZZ/SPR estimate or last-refinement change and its limits.
-5. **Check the physical basis.** Use an independent prediction of sign, scale, spatial trend or benchmark where applicable. Humans own load basis, idealization, contact type and allowables. Reject edge-pinned calibration, validate on held-out data and re-solve surrogate optima on full physics.
-
-## Independent read-only reviewer (before VERIFIED on critical/non-trivial runs)
-
-- **When:** before promoting a non-trivial or decision-critical result to **VERIFIED** (not on routine `DIAGNOSTIC` iterations).
-- **Information barrier:** launch a fresh **read-only** subagent/thread that sees **only** the requirement / agreed BC table, actual input deck(s), raw solver logs/results, and deterministic gate outputs — **not** the executor's chat history or rationale.
-- **Role:** try to refute `VERIFIED` (requirement↔deck mismatch, units, balance, singularity, GCI/tolerance). Cannot edit files; returns concrete blockers to the executor. **Any unresolved reviewer blocker keeps the affected claim `DIAGNOSTIC`.**
-- **Fallback (no subagent support):** do **not** role-play "reviewer" in the same context; rely on deterministic scripts (`python scripts/gci.py --json`, `scripts/units_check.py`, `scripts/hourglass_check.py`) and explicitly note that independent review was not performed.
-
-## Fail-closed solver MCP / executor contract
-
-When pairing `femis` with a solver driver or MCP server, enforce a fail-closed boundary:
-
-- **Zero `exec()` / `eval()`** or raw shell passthrough on model/user inputs.
-- **Strict path-jail** — all decks, meshes, and result files live inside an isolated run directory; reject `..` traversal and symlinks escaping the workspace.
-- **Deck / APDL command denylist** — reject shell-escape and arbitrary host-I/O commands (e.g. MAPDL `/SYS`, `/SYP`, `/EXEC`, `/DELETE`, `/OUTPUT` outside workspace) before solver launch.
-- **Real result parsing** — extract QoIs, reactions, energy balances, and residual histories directly from `.rth`/`.rst`/`.op2`/`.odb`/`.out` rather than trusting exit code 0 or log summaries.
-- **Automated file integrity (optional for batch/MCP runners)** — record SHA-256 of generated decks and key result artifacts in `run_manifest.json` when an automated runner manages files across runs.
-- **Read each validator's actual verdict** (`python scripts/gci.py --json`, `units_check.gravity_mass_check`, `hourglass_check.energy_quality`). A GCI `PASS` (exit 0) covers discretization only; `WARN`/`MARGINAL` exit 3, `INCONCLUSIVE` exits 1, `REJECT`/`FAIL` exit 2.
-
-**Minimal trace for VERIFIED:** record the requirement↔deck mapping, solver/version from banner,
-command or model ID, status, and QoI ± uncertainty band with units and tolerance. Missing evidence
-keeps the affected claim **DIAGNOSTIC**. Use a short header or `scripts/run_manifest_template.json`.
-Keep raw logs out of context.
-
-## Human checkpoints & visual review
-
-Verify which steps run headlessly for the installed solver version, license, template, and session (some
-workflows, such as NX `.fem`/`.sim` creation without a seed or AutoCAD-based authoring, still have platform
-constraints — see `references/platform-commands.md`). Do not pause for sign-off on every routine diagnostic
-iteration; instead, surface high-risk engineering decisions (Rule 5: load basis, idealization, contact type,
-allowables, final acceptance) and **share labeled screenshots or plots in chat** for risky spots (BC/contact
-faces, mesh near thin walls/holes/gradients, solved contours/deformations). If rendering is unavailable,
-share the available raw data and state the limitation. **Never overwrite a baseline model or push/merge
-irreversible changes without explicit human authorization.**
-
-## Step 0 — Environment discovery & version-aligned commands
-
-For solver runs, detect the installation, any required license and physical core count first:
-- **Linux:** `which ansysNNN nastran abaqus simpleFoam fluent`; `nproc` (check physical cores via `lscpu`).
-- **Windows (PowerShell):** search `C:\Program Files\ANSYS Inc`, `C:\Program Files\Siemens`, `C:\Program Files` for `ANSYS*.exe`, `nastran.exe`, `abq*.bat`; physical cores via `(Get-CimInstance Win32_Processor | Measure-Object NumberOfCores -Sum).Sum`.
-- **Version-aligned commands & minimal smoke test:** confirm every solver flag/API against the detected release's `-help`/docs before relying on it for a VERIFIED run. When authoring a new deck template or changing BC/load syntax, a solver API wrapper, or a result extractor (not on routine parameter tweaks), run a minimal (e.g., 1-element / 2-face) smoke test with a known analytical answer to verify sign conventions, face numbering, and units, and read back the solver's echoed options from the log rather than relying on memory; repeat after changing solver version, export format, or extraction code (see `references/platform-commands.md` §F).
+- **Independent read-only review (for critical/non-trivial VERIFIED claims):** launch a fresh read-only
+  reviewer that sees only the requirement / agreed tables, actual deck(s), raw solver logs/results, and
+  calculator outputs — not the executor's chat rationale. Any unresolved blocker keeps the claim
+  **DIAGNOSTIC**. If subagents are unavailable, do **not** role-play a reviewer in the same context; rely
+  on deterministic scripts and state that no independent review was performed.
 
 ## Core engineering gates & solver teeth
 
@@ -101,11 +123,12 @@ For solver runs, detect the installation, any required license and physical core
 
 ### Mesh & time-step independence — GCI (`scripts/gci.py`, `references/vv-uq.md`)
 
+- Before a grid series, fix the coordinate/region, extraction method, tolerance, and basis for formal order.
 - Use ≥3 systematically refined grids with the same QoI, finest first. Require each ratio `r = h_coarse / h_fine ≥ 1.3` for corroboration.
 - For a monotone power-law fit require `0 < R = (f₂ − f₁)/(f₃ − f₂) < R_crit = ln(r₂₁)/ln(r₃₂)`. Only equal ratios give a cutoff of 1. Zero signal leaves the order undefined.
-- Run `python scripts/gci.py h1 f1 h2 f2 h3 f3 [--formal-order P] [--grid4 h4 f4] [--abs-tol TOL] [--json]`. The fitted three-grid asymptotic ratio reduces to `|f₁/f₂|`; supply an independently justified `--formal-order P` (record the justification in the trace) and/or `--grid4 h4 f4` (`r₄₃ ≥ 1.3`) and check order agreement.
+- Run `python scripts/gci.py h1 f1 h2 f2 h3 f3 [--formal-order P] [--grid4 h4 f4] [--abs-tol TOL] [--json]`. The fitted three-grid asymptotic ratio reduces to `|f₁/f₂|`; supply an independently justified `--formal-order P` (record the justification in the run note) and/or `--grid4 h4 f4` (`r₄₃ ≥ 1.3`) and check order agreement.
 - Require `PASS` (exit 0; `WARN`/`MARGINAL` exit 3, `INCONCLUSIVE` exits 1, `REJECT`/`FAIL` exit 2). Use `--abs-tol` in QoI units for temperature scales (K vs °C) and zero/near-zero QoIs where relative `%` is misleading or undefined.
-- See `references/meshing-convergence.md` §5 for Richardson, safety factors, unequal ratios and single-mesh estimators.
+- See `references/meshing-convergence.md` §5 for Richardson, safety factors, unequal ratios, and single-mesh estimators.
 
 ### Solver, connections & thermal/cryo pitfalls
 
@@ -145,7 +168,7 @@ For solver runs, detect the installation, any required license and physical core
 | **Mechanical connections** | RBE2 over-stiffens vs RBE3; contact chatter (`FKN`/damping); VDI 2230 bolts + cryo CTE; IIW weld hot-spot | `references/mechanical-connections.md` |
 | **Thermal & coupling** | Lower `Δt` oscillation limit; `THOPT,FULL` for steep `cp(T)`; `TOFFST`/enclosure row-sum→1; MLI ε*~0.01–0.05; `.rth`→`LDREAD` + `TREF` | `references/thermal-and-coupling.md` |
 | **Thermal contact (TCR/TCC)** | Vacuum deletes gas path; `h_c` drops ~1 order ~200→20 K; pressure dependence | `references/thermal-contact-resistance.md` |
-| **Ansys thermal pitfalls** | `CONTA174 KEYOPT(1)=0` thermally inert; `-dis` stragglers; silently-skipped batch non-convergence `[AUTHOR-VERIFIED]` | `references/ansys-thermal-contact-pitfalls.md` |
+| **Ansys thermal pitfalls** | `CONTA174 KEYOPT(1)=0` thermally inert; one-sided `FSUM`; silently-skipped batch non-convergence `[AUTHOR-VERIFIED]` | `references/ansys-thermal-contact-pitfalls.md` |
 | **Dynamics, NVH & rotordynamics** | Modal ≥80–90% effective mass + residual vectors; PSD 3σ/Miles; SRS Q=10; Campbell/gyroscopic ≠ zero-speed modal | `references/dynamics-nvh-acoustics.md`, `scripts/mac.py` |
 | **Acoustics FEM** | ≥6 elem/λ is only a minimum floor (pollution error grows with `k`); interior FEM vs exterior BEM/PML/IE | `references/acoustics-fem.md` |
 | **CFD** | k-ω SST default; avoid buffer `5<y+<30` for standard wall functions; monitor integrals + imbalances <1% | `references/cfd.md`, `scripts/yplus.py` |
@@ -162,8 +185,8 @@ For solver runs, detect the installation, any required license and physical core
 | **Optimization & calibration** | Fit the QoI (not aggregate); reject edge-pinned knobs; re-solve surrogate optimum on full FE | `references/optimization-calibration.md` |
 | **ML surrogates & data ROM** | Solve-vs-predict: valid only inside training envelope; re-solve optimum/critical points on full physics | `references/ml-surrogates-and-rom.md` |
 | **V&V, UQ & governance** | Verification before validation; `u_val²=u_num²+u_input²+u_D²` (`|E|≤u_val` = resolution floor); NASA CAS / Sandia PCMM | `references/vv-uq.md` |
-| **Software & cross-solver** | Tool selection, licensing, headless support, STEP/`.bdf`/`.inp`/`.cdb`/CGNS/VTK interoperability | `references/software-landscape.md` |
-| **Automation & live sessions** | CLI/API/MCP batch recipes; inspect→step→re-inspect loop; PyMechanical/COMSOL/Abaqus/HPC notes | `references/platform-commands.md`, `references/driving-live-sessions.md`, `references/pymechanical-headless.md`, `references/comsol.md` |
+| **Software & cross-solver** | Tool selection, licensing, headless/MCP scope, STEP/`.bdf`/`.inp`/`.cdb`/CGNS/VTK interoperability | `references/software-landscape.md` |
+| **Automation & live sessions** | CLI/API/MCP recipes; inspect→step→re-inspect loop; host isolation; PyMechanical/COMSOL/Abaqus/HPC notes | `references/platform-commands.md`, `references/driving-live-sessions.md`, `references/pymechanical-headless.md`, `references/comsol.md` |
 | **Skill sourcing & evals** | Router claim sourcing map; tag coverage; structural + live A/B evals; manifest template | `references/claims-validation.md`, `references/provenance-coverage.md`, `scripts/provenance_coverage.py`, `scripts/run_skill_evals.py`, `scripts/live_eval.py`, `scripts/units_check.py`, `scripts/run_manifest_template.json` |
 
 ## Failure triage (symptom → cause → decisive test → fix)

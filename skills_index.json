@@ -3,17 +3,17 @@
   "name": "femis",
   "version": "1.2.0",
   "skill": "SKILL.md",
-  "summary": "Governance/decision layer that turns an AI coding agent into a disciplined finite-element analyst across many solvers. It governs engineering claims; it does not drive solvers or make final engineering release decisions.",
+  "summary": "Practical CAE playbook, solver field notes, and tested Python calculators for engineers working with AI coding agents across many solvers. Guides material/BC alignment, visual checkpoints, and verification checks; your CLI/API/MCP runs the solver and the engineer owns physical and release decisions.",
   "governance": {
-    "hard_rules": "SKILL.md (## 5 hard engineering rules)",
+    "checks": "SKILL.md (## Five checks before relying on a result)",
     "status_model": ["DIAGNOSTIC", "VERIFIED"],
-    "mcp_contract": "SKILL.md (## Fail-closed solver MCP / executor contract)"
+    "solver_and_mcp_notes": "SKILL.md (## Working with a solver or MCP)"
   },
   "references_index": "references_index.json",
   "reference_count": 31,
   "scripts": [
     { "file": "scripts/gci.py", "summary": "Grid Convergence Index (GCI) — Roache / ASME V&V 20 / Celik et al. 2008, with expm1 precision, absolute band (--abs-tol), --json, fail-closed exit codes, --formal-order, and 4-grid check." },
-    { "file": "scripts/hourglass_check.py", "summary": "Explicit-dynamics energy-quality gate (hourglass / energy balance / KE)." },
+    { "file": "scripts/hourglass_check.py", "summary": "Explicit-dynamics energy-quality gate (hourglass / energy balance / KE, finite & zero-IE guards)." },
     { "file": "scripts/mac.py", "summary": "Modal Assurance Criterion (MAC) and Coordinate MAC (COMAC) for mode-shape correlation." },
     { "file": "scripts/provenance_coverage.py", "summary": "Generate and check provenance-tag coverage across references/*.md." },
     { "file": "scripts/rainflow.py", "summary": "ASTM E1049 rainflow cycle counting for fatigue post-processing." },
@@ -23,5 +23,5 @@
     { "file": "scripts/yplus.py", "summary": "y+ first-cell-height estimator for wall-bounded CFD meshing." }
   ],
   "evals": { "file": "evals/prompts.json", "cases": 23, "runner": "scripts/run_skill_evals.py" },
-  "tests": { "file": "tests/test_scripts.py", "checks": 77 }
+  "tests": { "file": "tests/test_scripts.py", "checks": 80 }
 }

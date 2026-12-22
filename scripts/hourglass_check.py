@@ -35,6 +35,7 @@ Feed those lists into `energy_quality(...)`.
 Stdlib only. Run `python hourglass_check.py` to execute the self-test.
 """
 from __future__ import annotations
+import math
 import sys
 
 
@@ -45,13 +46,15 @@ def _check_series(name, xs):
     xs = list(xs)
     if not xs:
         raise ValueError(f"{name}: empty time-series.")
+    out = []
     for v in xs:
         f = float(v)
-        if f != f:  # NaN
-            raise ValueError(f"{name}: contains NaN.")
+        if not math.isfinite(f):
+            raise ValueError(f"{name}: contains non-finite value ({f}).")
         if f < 0.0:
             raise ValueError(f"{name}: energy must be non-negative (got {f}).")
-    return [float(v) for v in xs]
+        out.append(f)
+    return out
 
 
 def energy_quality(internal_energy, hourglass_energy,
@@ -80,16 +83,20 @@ def energy_quality(internal_energy, hourglass_energy,
         raise ValueError(f"length mismatch: total_energy={len(te)} internal_energy={len(ie)}.")
     if ke is not None and len(ke) != len(ie):
         raise ValueError(f"length mismatch: kinetic_energy={len(ke)} internal_energy={len(ie)}.")
+    if quasi_static and ke is None:
+        raise ValueError("kinetic_energy is required when quasi_static=True.")
 
     # Worst-case hourglass / internal fraction over the history. Guard the divide:
     # before contact engages IE can be ~0, so only score steps with meaningful IE.
     ie_peak = max(ie)
     ie_floor = 1e-12 * ie_peak if ie_peak > 0 else 0.0
+    scored_steps = 0
     hg_frac = 0.0
     for hi, ii in zip(hg, ie):
         if ii > ie_floor:
+            scored_steps += 1
             hg_frac = max(hg_frac, hi / ii)
-    max_hg_internal = hg_frac
+    max_hg_internal = hg_frac if scored_steps > 0 else None
 
     # Energy-balance drift relative to the initial total energy.
     energy_drift = None
@@ -99,7 +106,7 @@ def energy_quality(internal_energy, hourglass_energy,
 
     # Peak kinetic / internal energy ratio.
     max_ke_internal = None
-    if ke is not None:
+    if ke is not None and scored_steps > 0:
         r = 0.0
         for ki, ii in zip(ke, ie):
             if ii > ie_floor:
@@ -109,8 +116,16 @@ def energy_quality(internal_energy, hourglass_energy,
     reasons = []
     fail = False
     warn = False
+    inconclusive = False
 
-    if max_hg_internal > 0.10:
+    if max_hg_internal is None:
+        if max(hg) > 0.0:
+            fail = True
+            reasons.append("no positive internal energy steps with non-zero hourglass energy (FAIL)")
+        else:
+            inconclusive = True
+            reasons.append("no positive internal energy steps — hourglass/IE ratio unmeasured (INCONCLUSIVE)")
+    elif max_hg_internal > 0.10:
         fail = True
         reasons.append(f"hourglass {max_hg_internal*100:.1f}% of internal energy (>10% FAIL)")
     elif max_hg_internal >= 0.05:
@@ -126,8 +141,15 @@ def energy_quality(internal_energy, hourglass_energy,
         else:
             reasons.append(f"energy balance drift {energy_drift*100:.1f}% (within +-5%)")
 
-    if max_ke_internal is not None:
-        if quasi_static:
+    if ke is not None:
+        if max_ke_internal is None:
+            if quasi_static and max(ke) > 0.0:
+                fail = True
+                reasons.append("no positive internal energy steps with non-zero KE — NOT quasi-static (FAIL)")
+            elif quasi_static:
+                inconclusive = True
+                reasons.append("no positive internal energy steps — KE/IE ratio unmeasured (INCONCLUSIVE)")
+        elif quasi_static:
             if max_ke_internal > 0.10:
                 fail = True
                 reasons.append(f"KE {max_ke_internal*100:.1f}% of IE - NOT quasi-static (>10% FAIL)")
@@ -141,13 +163,15 @@ def energy_quality(internal_energy, hourglass_energy,
 
     if fail:
         verdict = "FAIL"
+    elif inconclusive:
+        verdict = "INCONCLUSIVE"
     elif warn:
         verdict = "WARN"
     else:
         verdict = "PASS"
 
     return {
-        "max_hourglass_internal_pct": 100.0 * max_hg_internal,
+        "max_hourglass_internal_pct": None if max_hg_internal is None else 100.0 * max_hg_internal,
         "energy_drift_pct": None if energy_drift is None else 100.0 * energy_drift,
         "max_ke_internal_pct": None if max_ke_internal is None else 100.0 * max_ke_internal,
         "quasi_static": quasi_static,
@@ -157,7 +181,8 @@ def energy_quality(internal_energy, hourglass_energy,
 
 
 def _report(res):
-    print(f"max hourglass/internal = {res['max_hourglass_internal_pct']:.2f} %")
+    hg_pct = res["max_hourglass_internal_pct"]
+    print(f"max hourglass/internal = {'n/a' if hg_pct is None else f'{hg_pct:.2f} %'}")
     if res["energy_drift_pct"] is not None:
         print(f"energy balance drift   = {res['energy_drift_pct']:.2f} %")
     if res["max_ke_internal_pct"] is not None:

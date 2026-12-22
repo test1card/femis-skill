@@ -12,14 +12,14 @@ Summary: 7/30 reference files contain provenance tags; 9 `[AUTHOR-VERIFIED]`, 34
 |---|---:|---:|---:|---:|---:|---|
 | `references/acoustics-fem.md` | 1000 | 0 | 0 | 0 | 0 | untagged |
 | `references/advanced-methods.md` | 270 | 0 | 0 | 0 | 0 | untagged |
-| `references/ansys-thermal-contact-pitfalls.md` | 659 | 7 | 4 | 0 | 0 | partial |
+| `references/ansys-thermal-contact-pitfalls.md` | 661 | 7 | 4 | 0 | 0 | partial |
 | `references/buckling-stability.md` | 165 | 0 | 0 | 0 | 0 | untagged |
 | `references/cfd.md` | 1341 | 0 | 0 | 0 | 0 | untagged |
 | `references/claims-validation.md` | 118 | 0 | 0 | 0 | 0 | untagged |
 | `references/composites-analysis.md` | 242 | 0 | 0 | 0 | 0 | untagged |
 | `references/comsol.md` | 70 | 0 | 0 | 0 | 0 | untagged |
 | `references/coupled-process-simulation.md` | 696 | 2 | 6 | 0 | 0 | partial |
-| `references/driving-live-sessions.md` | 95 | 0 | 0 | 0 | 0 | untagged |
+| `references/driving-live-sessions.md` | 121 | 0 | 0 | 0 | 0 | untagged |
 | `references/dynamics-nvh-acoustics.md` | 318 | 0 | 0 | 0 | 0 | untagged |
 | `references/electromagnetics.md` | 607 | 0 | 3 | 44 | 0 | partial |
 | `references/explicit-dynamics-impact.md` | 306 | 0 | 0 | 0 | 0 | untagged |
@@ -32,8 +32,8 @@ Summary: 7/30 reference files contain provenance tags; 9 `[AUTHOR-VERIFIED]`, 34
 | `references/optimization-calibration.md` | 74 | 0 | 3 | 3 | 2 | partial |
 | `references/plasticity-inelastic-assessment.md` | 215 | 0 | 0 | 0 | 0 | untagged |
 | `references/platform-commands.md` | 240 | 0 | 11 | 2 | 0 | partial |
-| `references/pymechanical-headless.md` | 119 | 0 | 0 | 0 | 0 | untagged |
-| `references/software-landscape.md` | 222 | 0 | 0 | 0 | 0 | untagged |
+| `references/pymechanical-headless.md` | 122 | 0 | 0 | 0 | 0 | untagged |
+| `references/software-landscape.md` | 228 | 0 | 0 | 0 | 0 | untagged |
 | `references/solver-numerics.md` | 254 | 0 | 0 | 0 | 0 | untagged |
 | `references/specialized-analyses.md` | 60 | 0 | 0 | 0 | 0 | untagged |
 | `references/thermal-and-coupling.md` | 414 | 0 | 0 | 0 | 0 | untagged |

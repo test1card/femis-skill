@@ -95,16 +95,19 @@ instead — see `ansys-thermal-contact-pitfalls.md` §2.)
 
 ## 8. PyMAPDL run hygiene (distributed stragglers, lock, resume) — from the live run
 
-- **`-dis` leaves MPI stragglers + a lock that blocks relaunch.** After
-  `launch_mapdl(additional_switches='-dis', nproc=12)` + `mapdl.exit()`, Windows often leaves ~N `ANSYS.exe` /
-  `ANSYS261.exe` + `hydra_bstrap_proxy` / `hydra_pmi_proxy` / `mpiexec` processes, and the next launch dies with
-  `LockFileException: Unable to remove lock file …\file.lock`. **Between headless runs:** kill all
-  `ANSYS|MAPDL|hydra|mpiexec|aisol` processes (**keep `ansyslmd`**, the license daemon), then delete
-  `<run_location>\*.lock`. `mapdl.exit()` does **not** reliably reap the MPI workers on Windows.
-- **`mapdl.resume(db)` restores the saved BC/load state.** A db saved after an anchored solve still carries its
-  `D,…,TEMP` constraints → a "fresh" single-anchor re-solve silently has TWO anchors (wrong connectivity read /
-  contaminated calibration). **Clear loads after a resume** (`DDELE,ALL,ALL` / `FDELE,ALL,ALL`, or rebuild from
-  the deck) before applying new BCs.
+- **`-dis` can leave MPI stragglers + a stale lock on Windows.** After
+  `launch_mapdl(additional_switches='-dis', nproc=12)` + `mapdl.exit()`, Windows can leave orphaned
+  worker processes (`ANSYS*.exe`, `hydra_*`, `mpiexec`) belonging to *that* launch, causing the next
+  launch in the same directory to fail with `LockFileException: Unable to remove lock file …\file.lock`.
+  **Never kill `ANSYS*`/`mpiexec` globally by name** (that will abort other users' or parallel runs on
+  the host). Terminate only the specific child PID tree (verified by parent PID, start time, and run
+  directory) or scheduler job ID from *your* launch, confirm the owning process has exited, and only
+  then remove `<run_location>\*.lock` (never touch `ansyslmd`).
+- **`mapdl.resume(db)` restores the saved BC/load state.** A `.db` saved after an anchored solve still
+  carries its `D`, `F`, `SF`/`SFE`, and `BF`/`BFE` loads → a "fresh" re-solve silently retains old
+  anchors/fluxes. Prefer starting from a clean pre-load `.db` or rebuilding from the deck; if modifying
+  in place, delete targeted named sets explicitly (remember `DDELE`/`FDELE` act only on selected nodes
+  and do not clear `SFE`/`BFE`, which require `SFEDELE`/`BFEDELE`) and verify the active load list.
 
 ## 9. Embedded `.mechdb` save / lock / recovery hygiene
 

@@ -557,8 +557,10 @@ topology instead.
 | **No** contact conducts (not even neighbours) | DOF / formulation | check `keyo,cid,1,2`; MPC or huge TCC for perfect-conduction probe |
 
 **Localize a broken junction directly** (more decisive than reading temperatures): measure the heat through each
-stage's cross-section — `NSEL` the surface → `ESLN` → `FSUM` → `*GET,q,FSUM,0,ITEM,HEAT` (needs **Nodal-Forces
-output ON**, else zero). If heat flows *into* body 1 but not *out* toward body 2, that junction is the break.
+stage's cross-section — `NSEL` the surface → select elements on **one side of the cut only** (`ESLN` restricted to
+one body/side via `ESEL,R,...`, otherwise elements from both sides cancel to ~0) → `FSUM` → `*GET,q,FSUM,0,ITEM,HEAT`
+(needs **Nodal-Forces output ON**, else zero). If heat flows *into* body 1 but not *out* toward body 2, that junction
+is the break.
 
 ---
 
