@@ -123,8 +123,7 @@ references/
   vv-uq.md                        # V&V/UQ, credibility scales, ASME V&V 10/20/40, ECSS, SPDM, Bayesian calibration, NAFEMS, governance
   software-landscape.md           # popular CAE tools (+Physics-AI): use/license/headless/formats + which-tool-for-which-job
   # — automation & platform —
-  agent-automation-boundary.md    # per-operation agent-headless vs human-GUI contract across every platform
-  platform-commands.md            # MAPDL / Mechanical / Nastran / NX-Open / OpenTD cheat-sheet
+  platform-commands.md            # MAPDL / Mechanical / Nastran / NX-Open / OpenTD / Abaqus / HPC cheat-sheet
   pymechanical-headless.md        # PyMechanical/Workbench headless gotchas
   ansys-thermal-contact-pitfalls.md # headless fix for thermally-inert structural contacts (CONTA174 KEYOPT(1))
   driving-live-sessions.md        # driving live solver sessions: inspect→step→re-inspect, debug-on-failure

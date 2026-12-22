@@ -624,7 +624,15 @@ classifiable stress from peaks. [S14][S24][S25]
     and divergence. Fix: isolate worst elements by metric (Jacobian < 0, skewness/AR maxima).
     [S4][S11]
 11. **Defeaturing the feature that matters / not defeaturing the ones that don't.** Fix:
-    defeature only far-field nuisances; keep (and refine) QoI-driving features. [S15]
+    run an explicit **pre-mesh defeaturing check** before meshing — suppress far-field small
+    fastener holes, cosmetic chamfers, logos, and assembly overlaps (which explode tet and
+    S2S radiation facet counts and create sliver angles), while keeping QoI-driving fillets
+    and functional openings (e.g., optical/thermal apertures). When filling bolt holes on a
+    contact seat, preserve the exact physical conductance (`h_c_eff = h_c · A_CAD / A_mesh`)
+    or imprint the exact seat boundary. On thin curved shells/cylinders (wall thickness `t`,
+    radius `R`), check circumferential chord sagitta `δ ≈ h²/(8R) ≪ t` so linear chords or
+    curved quadratic mid-side nodes do not cross the opposite wall (use straight-sided
+    `TET10` / sufficient circumferential segments). [S15]
 12. **Comparing raw von Mises to allowable in code work.** Fix: linearize on an SCL with
     enough through-thickness nodes (≥9 raw, ~5 with interpolation) and categorize. [S14][S25]
 13. **Abrupt size jumps / high growth rate.** Creates artificial gradients & bad elements.

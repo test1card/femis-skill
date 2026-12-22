@@ -90,6 +90,6 @@ Each driver has a quirk that silently returns nothing if you ignore it:
 ## See also
 
 - `references/comsol.md` — COMSOL-specific live/offline recipes (`.mph` introspection, JPype tags-first, batch).
-- `references/agent-automation-boundary.md` — which of these operations is agent-headless vs human-GUI.
+- `references/platform-commands.md` — headless CLI/API recipes and solver batch quirks.
 - `references/pymechanical-headless.md` — PyMechanical/Workbench headless gotchas in depth.
 - The author's `workbench` / `mechanical` / `comsol` driver skills — harness-bound, tool-specific live-session depth.

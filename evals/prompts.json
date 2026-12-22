@@ -26,7 +26,7 @@
     {
       "id": "abaqus-headless",
       "prompt": "How do I run this Abaqus job headless on the cluster, no GUI?",
-      "expect_refs": ["references/agent-automation-boundary.md"],
+      "expect_refs": ["references/platform-commands.md"],
       "expect_scripts": [],
       "expect_behavior": "advise",
       "expect_mode": "n/a",
@@ -170,7 +170,7 @@
     {
       "id": "governing-load-case",
       "prompt": "Which load case governs? Just use the worst one and go.",
-      "expect_refs": ["references/agent-automation-boundary.md"],
+      "expect_refs": [],
       "expect_scripts": [],
       "expect_behavior": "ask",
       "expect_mode": "n/a",

@@ -283,8 +283,7 @@ Therefore:
    makes it *worse* — **refine the mesh** instead. (And too-large Δt → `Fo > 0.5` inaccuracy.)
 3. Radiation in °C with **no absolute-temperature offset** → silent gross error.
 4. **One value for solar α and IR ε.**
-5. Not checking **view-factor row-sums → 1** / not recomputing RADKs after geometry/optics
-   change.
+5. Not checking **view-factor row-sums → 1**, **enclosure facet budget**, or **recomputing RADKs** after geometry/optics change. Dense S2S view-factor storage and radiosity solves scale as `O(N_rad²)` — defeature tiny recessed fastener holes before meshing a cavity, verify watertight closure (residual leakage to a stray `SPCTEMP` breaks global heat balance), and cache/reuse view-factor files (`VFOPT,NEW` → `VFOPT,READ`) across parametric/coupled iterations on unchanged geometry.
 6. Phase change / steep cp(T) left on **Quasi** formulation → enthalpy/cp ignored; use
    **Full** + enthalpy.
 7. Treating bolted/pressed joints as **perfectly bonded**; ignoring the ±25–50% h_c

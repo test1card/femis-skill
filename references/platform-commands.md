@@ -151,7 +151,7 @@ RBE2 (rigid), RBE3 (distributed), RBAR, MPC, CBUSH (6-DOF), CELAS, CWELD (spot),
 
 OpenTD = .NET (Net4.8/Net8) API; engine SINDA/FLUINT (a **batch-style solution engine**); radiation RadCAD (Monte-Carlo ray trace). Drive via Python+pythonnet, C# (recommended), VB, or MATLAB.
 
-**Headless reality `[DOCS-ONLY]`:** the GUI block is **geometry *authoring*** (AutoCAD-based) — **solving, parametric sweeps, and post are scriptable** via OpenTD on an **existing `.dwg`** (create/query/modify/**run**/control). So the practical pattern is: author the `.dwg` once in the GUI, then drive solves/symbol-sweeps/post headlessly. `OpenTD.CoSolver` links a running SINDA solution to other software (live co-solve). pythonnet must match the CPython version: **pythonnet ≥3.1 supports CPython 3.10–3.14** — do *not* assume 3.14 fails; pin a tested pythonnet+Python pair per TD release (older pythonnet builds were the source of the "use 3.11/3.12" rule), or host from C#. See `references/agent-automation-boundary.md` (§ "Python runtime for OpenTD").
+**Headless reality `[DOCS-ONLY]`:** geometry *authoring* is AutoCAD-based, while **solving, parametric sweeps, and post are scriptable** via OpenTD on an **existing `.dwg`** (create/query/modify/**run**/control; AutoCAD can run invisible via `ConnectConfig`). `OpenTD.CoSolver` links a running SINDA solution to other software (live co-solve). pythonnet must match the CPython version: **pythonnet ≥3.1 supports CPython 3.10–3.14** — do *not* assume 3.14 fails; pin a tested pythonnet+Python pair per TD release (older pythonnet builds were the source of the "use 3.11/3.12" rule), or host from C#.
 
 ### D.1 Connect / load (Python)
 ```python
@@ -208,6 +208,15 @@ The **direction** below is confirmed, but the **exact flag/option spelling is re
 - **LS-OPT** — batch/queued invocation against a `.lsopt` project file; the CLI form and queuing options are version-dependent. *Verify against your release.*
 - **Altair (HyperWorks)** — Tcl/Python batch via `hmbatch` (HyperMesh) and `hwbatch` (HyperView/HyperGraph), also `acc` for compute; exact executable names and flags shift across HyperWorks releases. *Verify against your release.*
 - **Simcenter STAR-CCM+** — Java macros are the canonical batch path (`starccm+ -batch macro.java case.sim -np N`); **native Python `.py` macros are supported only from a recent release** — confirm your version supports `-batch macro.py` before relying on it.
+
+---
+
+## F. Abaqus, wider PyAnsys & HPC/cluster batch notes
+
+- **Abaqus headless (`noGUI`):** run full CAE scripting without a GUI via `abaqus cae noGUI=script.py` (include `from abaqus import *; executeOnCaeStartup()` — note `abaqus python` alone omits the CAE modules). Run solver jobs via `abaqus job=myjob input=model.inp interactive` (or background) and read `.odb` files headless via `abaqus python` + `odbAccess`. Verify Python 2 vs Python 3 kernel per release (Abaqus 2024+ moved to Python 3). `[DOCS-ONLY]`
+- **Wider PyAnsys headless clients:** **PyAEDT** (`from ansys.aedt.core import Hfss; Hfss(non_graphical=True, new_desktop=True)`), **PyPrimeMesh** (`ansys.meshing.prime`), **PyEnSight** (off-screen rendering), **PyOptiSLang / optiSLang Core Headless**, **PyHPS** (`ansys-hps-client`). Each parallel solver instance checks out its own license seat. `[VERIFIED-web]`
+- **Workbench / NX batch quirks:** PyMAPDL `*SET`/`*GET` needs no GUI; Workbench DesignXplorer needs `P#` parameters (`ARG1–ARG9` inputs, `my_` output prefix in Command objects); NX Open (`run_journal.exe`) often needs a pre-seeded `.sim` when `UGII_TEMPLATE_DIR`/`.pax` templates do not initialize in pure batch. `[DOCS-ONLY]`
+- **Cluster / container licensing:** submit batch commands directly via SLURM `sbatch` (or PyHPS). Pass `ANSYSLMD_LICENSE_FILE=PORT@HOST` — FlexNet needs **both** the `lmgrd` port (typically `1055`) and the vendor-daemon port (typically `2325`) reachable across firewalls. `[DOCS-ONLY]`
 
 ---
 

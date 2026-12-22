@@ -115,7 +115,7 @@ The de-facto **general-purpose** TO optimizer. MMA is a **sequential convex prog
 | **`top88.m`** — 88-line | 88 | Vectorized, **much faster** rewrite; adds the **density filter** option and cleaner FE assembly | The modern teaching/baseline reference; ~100× faster than the 99-line. (Andreassen et al. 2011) |
 | **`top3d`** / `top3d125` | ~125 | 3D extension | Standard 3D baseline. |
 | **`topX` / 88-line variants** | — | PETSc/large-scale, level-set, stress, MMA-driven ports | Bridges to industrial scale & advanced formulations. |
-| **ToPy** (Python) | — | Open-source SIMP TO (2D/3D), reads a problem-definition file | A free, scriptable TO engine — **AGENT-HEADLESS** for automation. |
+| **ToPy** (Python) | — | Open-source SIMP TO (2D/3D), reads a problem-definition file | A free, scriptable TO engine for headless automation. |
 
 Use these to **validate your understanding and your own loops** before trusting any black-box result. **[VERIFIED-web]**
 
@@ -227,7 +227,7 @@ Unconstrained TO produces shapes you often **cannot make**. Modern TO bakes manu
 
 | Tool | Class | TO scope (high level) | Headless / automation |
 |---|---|---|---|
-| **Ansys Mechanical — Topology Optimization** | Commercial FE-integrated | SIMP/level-set; compliance, mass, frequency, displacement, global-stress; manufacturing (min/max member, symmetry, pull-out/extrusion, AM overhang); STL export + validation system | Scriptable (ACT/PyMechanical/Mechanical APDL) — **AGENT-HEADLESS** |
+| **Ansys Mechanical — Topology Optimization** | Commercial FE-integrated | SIMP/level-set; compliance, mass, frequency, displacement, global-stress; manufacturing (min/max member, symmetry, pull-out/extrusion, AM overhang); STL export + validation system | Scriptable (ACT/PyMechanical/Mechanical APDL) |
 | **Ansys optiSLang** | Process integration / RDO | Parametric & robust-design optimization, DOE-surrogate-optimize wrapping (also drives sizing/shape) | Scriptable |
 | **Altair OptiStruct** | Commercial solver | The long-time TO benchmark: SIMP density, comprehensive responses, manufacturing constraints, lattice; OptiStruct is the reference industrial TO solver | Batch / scriptable |
 | **Altair Inspire** | Designer-facing TO | Fast concept TO + geometry reconstruction (PolyNURBS) + re-analysis in one GUI | GUI-led |
@@ -275,7 +275,7 @@ TO run  →  INTERPRET (extract/threshold the layout, read the load path)
 - **Manufacturing gate:** state the assumed **process and its constraints** (draw vs. overhang, min/max size, frozen regions) and the **performance cost** they imposed; if none were applied, say the result may be unbuildable.
 - **Load-case gate:** state every load case optimized; flag single-load designs as **fragile off-design** (§6.5).
 - **Local-minimum honesty:** report the result as "a good design from this start/parameters," not "the global optimum" (§5.3).
-- **Agent/autonomy note:** the TO run, reconstruction scripting, re-mesh, and re-solve are **AGENT-HEADLESS** (scriptable). **Accepting the reconstructed design remains HUMAN-JUDGMENT** — idealization adequacy, manufacturing choice, accepting the local optimum, and the final engineering decision are not delegated to the optimizer.
+- **Engineering ownership note:** the TO run, reconstruction scripting, re-mesh, and re-solve are scriptable end-to-end (drop rendered geometry/contour screenshots into chat for visual sanity checks). **Accepting the reconstructed design remains an engineering judgment call** — idealization adequacy, manufacturing choice, accepting the local optimum, and final sign-off are not delegated to the optimizer.
 
 ---
 

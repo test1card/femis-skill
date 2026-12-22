@@ -5,9 +5,15 @@
 Pre-solve requirement alignment, independent read-only review pattern, scale-invariant GCI (`--abs-tol`, `--json`, fail-closed exit codes), and cleaner onboarding.
 
 - Align the requirement with the actual geometry/deck before launch, using a compact BC &
-  assumption table ordered by QoI impact for engineer sign-off. Tighten `VERIFIED` to the
-  stated quantity and purpose, restore default numerical balance/residual thresholds, and move
-  SHA-256 digests to the optional automated executor contract.
+  assumption table ordered by QoI impact and a pre-mesh defeature list (with contact-area
+  conductance compensation and S2S radiation facet-budget checks) for engineer sign-off.
+  Tighten `VERIFIED` to the stated quantity and purpose, restore default numerical
+  balance/residual thresholds, and move SHA-256 digests to the optional automated executor
+  contract.
+- Replace the rigid `Headless-vs-human boundary` table (and `references/agent-automation-boundary.md`)
+  with `Human checkpoints & visual review` (suggesting human checks and rendered screenshots/plots
+  in chat where visual verification or engineering judgment matters), folding reusable Abaqus,
+  PyAnsys, and HPC CLI notes into `references/platform-commands.md`.
 - Add an independent read-only reviewer pattern (with an information barrier) before promoting
   critical or non-trivial results to `VERIFIED`, with an honest fallback when subagents are
   unavailable.

@@ -162,7 +162,7 @@ These mirror — and extend to the learned layer — the discipline already in `
 5. **Calibration ≠ validation still applies.** A surrogate or hybrid-twin correction fit to data is *calibrated*; **validation requires independent data** (`vv-uq.md`). Carry the calibration-objective gate (fit the QoI observable; reject edge-pinned knobs; flag unsensored bodies).
 6. **ROM stability is not inherited.** A Galerkin POD-ROM **can be unstable even when the FOM is stable** — verify stability, use closure models / structure-preserving projection (ECSW, structure-constrained OpInf) where needed.
 7. **VVUQ for SciML is an open problem — be honest about it.** There is **no MMS / GCI equivalent yet** for a trained neural net. Treat learned-surrogate numerical error as an **explicit epistemic term** and carry it; do not present a SciML prediction as a VERIFIED result without a full-model confirmation. (For classical-method verification — MMS, GCI, a-posteriori estimators — see `meshing-convergence.md` and `vv-uq.md`.)
-8. **Agent / autonomy note.** Training, inference, ROM construction, and the online calibration loop are **AGENT-HEADLESS** (scriptable Python). **Accepting a surrogate/twin result for engineering decisions remains HUMAN-JUDGMENT** — idealization, envelope adequacy, accepting edge-pinned knobs, and the final engineering decision are not delegated to the surrogate.
+8. **Engineering ownership note.** Training, inference, ROM construction, and calibration loops are scriptable end-to-end. **Accepting a surrogate/twin result for engineering decisions remains an engineering judgment call** — idealization, envelope adequacy, rejecting edge-pinned knobs, and final sign-off are not delegated to the surrogate.
 
 ---
 

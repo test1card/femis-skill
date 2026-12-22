@@ -27,8 +27,11 @@ metadata:
 
 **Before solving**, align the requirement with the actual geometry/deck before meshing or launch.
 For a new model, lay out a compact **BC & assumption table** (`BC / assumption ↔ spec source ↔ open question`,
-ordered by QoI impact — no arbitrary cap on questions) and get the engineer's sign-off on missing choices
-instead of guessing. Check the requested location and decisive face, axis, sign, units, or material
+ordered by QoI impact — no arbitrary cap on questions) and a **pre-mesh defeature list** (small fastener
+holes, tiny fillets, assembly overlaps to suppress vs QoI-driving features/apertures to keep; compensate
+contact conductance `h_c_eff = h_c · A_CAD / A_mesh` if bolt holes on a contact seat are filled, and check
+mesh/S2S radiation facet budget $O(N_{\text{rad}}^2)$ before launch). Get the engineer's sign-off on missing
+choices instead of guessing. Check the requested location and decisive face, axis, sign, units, or material
 orientation against an independent source; if they conflict, show both and stop before launch. Apply the
 same check to existing results.
 
@@ -63,18 +66,16 @@ command or model ID, status, and QoI ± uncertainty band with units and toleranc
 keeps the affected claim **DIAGNOSTIC**. Use a short header or `scripts/run_manifest_template.json`.
 Keep raw logs out of context.
 
-## Headless-vs-human boundary (detail: `references/agent-automation-boundary.md`)
+## Human checkpoints & visual review
 
-| Operation | Owner | Key constraint |
-|---|---|---|
-| CAD import / basic cleanup | `AGENT-VIA-API` + `HUMAN-JUDGMENT` | Scriptable STEP/Parasolid import; *what to defeature* is engineering judgment |
-| Meshing | `AGENT-HEADLESS` (Ansys) · `HUMAN-GUI` seed (NX) | NX `.fem`/`.sim` templates fail headless → seed once in GUI, then drive batch |
-| Materials, BCs, loads | `AGENT-HEADLESS` + `HUMAN-JUDGMENT` | Scriptable; supply T-dependent data; never invent load cases or allowables |
-| Contacts / connections | `AGENT-HEADLESS` (build) + `HUMAN-JUDGMENT` (type) | Building is scriptable; bonded vs frictional and RBE2 vs RBE3 change the physics |
-| Parameterization | `AGENT-HEADLESS` (PyMAPDL `*SET`) · `HUMAN-GUI` (WB `P#`, NX, HEEDS) | Only PyMAPDL parameterizes cleanly without GUI |
-| Batch solve & optimization | `AGENT-HEADLESS` / `AGENT-VIA-API` + `LICENSE-GATED` | `ansys -b`, `nastran`, `abaqus`, `fluent -g`, OpenFOAM, PyAEDT; parallel seats cost licenses |
-| Extraction & plots | `AGENT-HEADLESS` | PyDPF, pyNastran, `.odb`, SINDA `.out`, pyvista/ParaView `pvbatch` |
-| Test↔FE node pairing (MAC) | `HUMAN-GUI` | Interactive test/FE sensor alignment is GUI work |
+Any solver step (CAD cleanup, defeaturing, meshing, BCs/contacts, solving, extraction, rendering) can run
+headlessly via CLI, scripting API, or MCP — do not refuse work on an assumed GUI boundary. Instead, suggest
+a quick human look and **drop rendered screenshots or plots directly into chat** wherever visual inspection
+or engineering judgment carries real risk:
+
+- **Pre-mesh & setup:** CAD/defeature diffs, highlighted BC/contact faces, and mesh cuts near thin walls, holes, or steep gradients.
+- **Engineering decisions:** load basis, idealization (solid vs shell, contact type, TCC/emissivity), allowables, and final sign-off.
+- **Post-solve sanity:** deformed shapes, temperature/stress/flow contours, and convergence plots before promoting a claim to **VERIFIED**.
 
 ## Step 0 — Environment discovery & version-aligned commands
 
@@ -163,7 +164,7 @@ For solver runs, detect the installation, any required license and physical core
 | **ML surrogates & data ROM** | Solve-vs-predict: valid only inside training envelope; re-solve optimum/critical points on full physics | `references/ml-surrogates-and-rom.md` |
 | **V&V, UQ & governance** | Verification before validation; `u_val²=u_num²+u_input²+u_D²` (`|E|≤u_val` = resolution floor); NASA CAS / Sandia PCMM | `references/vv-uq.md` |
 | **Software & cross-solver** | Tool selection, licensing, headless support, STEP/`.bdf`/`.inp`/`.cdb`/CGNS/VTK interoperability | `references/software-landscape.md` |
-| **Automation & live sessions** | Headless-vs-GUI matrix; inspect→step→re-inspect loop; PyMechanical/COMSOL/CLI recipes | `references/agent-automation-boundary.md`, `references/driving-live-sessions.md`, `references/platform-commands.md`, `references/pymechanical-headless.md`, `references/comsol.md` |
+| **Automation & live sessions** | CLI/API/MCP batch recipes; inspect→step→re-inspect loop; PyMechanical/COMSOL/Abaqus/HPC notes | `references/platform-commands.md`, `references/driving-live-sessions.md`, `references/pymechanical-headless.md`, `references/comsol.md` |
 | **Skill sourcing & evals** | Router claim sourcing map; tag coverage; structural + live A/B evals; manifest template | `references/claims-validation.md`, `references/provenance-coverage.md`, `scripts/provenance_coverage.py`, `scripts/run_skill_evals.py`, `scripts/live_eval.py`, `scripts/units_check.py`, `scripts/run_manifest_template.json` |
 
 ## Failure triage (symptom → cause → decisive test → fix)

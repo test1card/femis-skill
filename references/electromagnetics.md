@@ -421,8 +421,7 @@ The vector potential **A** is non-unique (`A` and `A+∇φ` give the same `B`) �
 ## 9. Headless / automation
 
 EM solvers are increasingly script-first; batch sweeps (frequency, geometry, drive state) are
-the norm. Cross-link `references/agent-automation-boundary.md` for the general GUI-vs-batch
-discipline.
+the norm. Cross-link `references/platform-commands.md` for headless CLI/API recipes.
 
 - **PyAEDT (Ansys Electronics Desktop — HFSS, Maxwell, Q3D, Icepak, etc.)** [VERIFIED-web]
   - `pip install pyaedt`; **`import ansys.aedt.core`** (the modern namespace; the older
@@ -489,7 +488,7 @@ discipline.
   integration; pull-in/snap-through (arc-length) for MEMS; eigen spurious-mode discipline.
 - `references/software-landscape.md` — HFSS / Maxwell / CST / COMSOL positioning and the
   open-source stack.
-- `references/agent-automation-boundary.md` — general GUI-vs-batch / headless discipline that
+- `references/platform-commands.md` — headless CLI/API and batch recipes that
   PyAEDT/COMSOL-batch/getDP fall under (§9).
 - `references/vv-uq.md` — mesh-independence / GCI and credibility scaling applied to EM QoIs.
 

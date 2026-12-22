@@ -66,5 +66,5 @@ study before committing a licensed run. (The `comsol` driver skill ships an `ins
 
 - `references/driving-live-sessions.md` — the inspect→step→re-inspect discipline for live JPype sessions.
 - `references/software-landscape.md` — where COMSOL sits among the CAE tools.
-- `references/agent-automation-boundary.md` — which COMSOL operations are agent-headless vs human-GUI.
+- `references/platform-commands.md` — headless CLI/API recipes across CAE solvers.
 - The author's `comsol` driver skill — live JPype/Java-Shell session control, `.mph` introspection, shared-desktop co-driving.
