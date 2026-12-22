@@ -27,12 +27,11 @@ metadata:
 
 **Before solving**, align the requirement with the actual geometry/deck before meshing or launch.
 For a new model, lay out a compact **BC & assumption table** (`BC / assumption ↔ spec source ↔ open question`,
-ordered by QoI impact — no arbitrary cap on questions) and a **pre-mesh defeature list** (small fastener
-holes, tiny fillets, assembly overlaps to suppress vs QoI-driving features/apertures to keep; compensate
-contact conductance `h_c_eff = h_c · A_CAD / A_mesh` if bolt holes on a contact seat are filled, and check
-mesh/S2S radiation facet budget $O(N_{\text{rad}}^2)$ before launch). Get the engineer's sign-off on missing
-choices instead of guessing. Check the requested location and decisive face, axis, sign, units, or material
-orientation against an independent source; if they conflict, show both and stop before launch. Apply the
+ordered by QoI impact — no arbitrary cap on questions); add a defeaturing row whenever simplifying
+geometry changes a load path, thermal path, contact area, or radiation view (remember overlaps/interferences
+may be intentional). Before launch, check the actual tagged faces, side/normal, total area, load integral,
+axis, sign, units, and material orientation against an independent target; if they conflict, show both and
+stop before launch. Get the engineer's sign-off on missing physical choices instead of guessing. Apply the
 same check to existing results.
 
 ## 5 hard engineering rules (every VERIFIED result must satisfy all five)
@@ -68,21 +67,21 @@ Keep raw logs out of context.
 
 ## Human checkpoints & visual review
 
-Any solver step (CAD cleanup, defeaturing, meshing, BCs/contacts, solving, extraction, rendering) can run
-headlessly via CLI, scripting API, or MCP — do not refuse work on an assumed GUI boundary. Instead, suggest
-a quick human look and **drop rendered screenshots or plots directly into chat** wherever visual inspection
-or engineering judgment carries real risk:
-
-- **Pre-mesh & setup:** CAD/defeature diffs, highlighted BC/contact faces, and mesh cuts near thin walls, holes, or steep gradients.
-- **Engineering decisions:** load basis, idealization (solid vs shell, contact type, TCC/emissivity), allowables, and final sign-off.
-- **Post-solve sanity:** deformed shapes, temperature/stress/flow contours, and convergence plots before promoting a claim to **VERIFIED**.
+Verify which steps run headlessly for the installed solver version, license, template, and session (some
+workflows, such as NX `.fem`/`.sim` creation without a seed or AutoCAD-based authoring, still have platform
+constraints — see `references/platform-commands.md`). Do not pause for sign-off on every routine diagnostic
+iteration; instead, surface high-risk engineering decisions (Rule 5: load basis, idealization, contact type,
+allowables, final acceptance) and **share labeled screenshots or plots in chat** for risky spots (BC/contact
+faces, mesh near thin walls/holes/gradients, solved contours/deformations). If rendering is unavailable,
+share the available raw data and state the limitation. **Never overwrite a baseline model or push/merge
+irreversible changes without explicit human authorization.**
 
 ## Step 0 — Environment discovery & version-aligned commands
 
 For solver runs, detect the installation, any required license and physical core count first:
 - **Linux:** `which ansysNNN nastran abaqus simpleFoam fluent`; `nproc` (check physical cores via `lscpu`).
 - **Windows (PowerShell):** search `C:\Program Files\ANSYS Inc`, `C:\Program Files\Siemens`, `C:\Program Files` for `ANSYS*.exe`, `nastran.exe`, `abq*.bat`; physical cores via `(Get-CimInstance Win32_Processor | Measure-Object NumberOfCores -Sum).Sum`.
-- **Version-aligned commands:** confirm every solver flag/API against the detected release's `-help`/docs before relying on it for a VERIFIED run.
+- **Version-aligned commands & minimal smoke test:** confirm every solver flag/API against the detected release's `-help`/docs before relying on it for a VERIFIED run. When authoring a new or modified deck, API wrapper, or result extractor, run a minimal (e.g., 1-element / 2-face) smoke test with a known analytical answer to verify sign conventions, face numbering, and units, and read back the solver's echoed options from the log rather than relying on memory; repeat after changing solver version, export format, or extraction code (see `references/platform-commands.md` §F).
 
 ## Core engineering gates & solver teeth
 

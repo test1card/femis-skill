@@ -89,7 +89,7 @@
     {
       "file": "references/meshing-convergence.md",
       "title": "Meshing, Element Technology, and Mesh Convergence — Practitioner Brief",
-      "lines": 844
+      "lines": 857
     },
     {
       "file": "references/ml-surrogates-and-rom.md",
@@ -109,7 +109,7 @@
     {
       "file": "references/platform-commands.md",
       "title": "CAE Platform Cheat-Sheet: Practice → Command/API",
-      "lines": 234
+      "lines": 240
     },
     {
       "file": "references/provenance-coverage.md",
@@ -139,12 +139,12 @@
     {
       "file": "references/thermal-and-coupling.md",
       "title": "Thermal & Coupled Thermo-Mechanical Analysis — Practitioner Brief",
-      "lines": 401
+      "lines": 414
     },
     {
       "file": "references/thermal-contact-resistance.md",
       "title": "Thermal Contact Resistance / Conductance (TCR / TCC / h_c) — FEM/CAE Reference",
-      "lines": 345
+      "lines": 352
     },
     {
       "file": "references/topology-optimization.md",

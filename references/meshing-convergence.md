@@ -349,16 +349,25 @@ prove that the grids are in the asymptotic range (even a wildly wrong `p = 0.1` 
    between triplets even if the formal order matches.
 
 If `p_obs` is far from `p_formal` or jumps between triplets, your grids are too coarse or
-convergence is contaminated (e.g. singularity, loose solver tolerance); refine further before
-trusting any extrapolation. Also use `expm1(p · ln(r))` in place of `r^p − 1` to avoid
-catastrophic cancellation as `r → 1`. [S17][S18]
+convergence is contaminated (e.g. singularity, loose solver tolerance, or mixed-order coupled
+physics). **Justify `p_formal` for the specific QoI and systematic refinement sequence before
+running** — never downgrade `p_formal` post-hoc (e.g. `2 → 1`) just to turn `MARGINAL` into
+`PASS`, and do not treat a single-part surface size `h` as proof of systematic refinement across
+an entire coupled multiphysics model. When grids disagree with `p_formal`, corroborate across
+consecutive triplets on 4 grids (`--grid4`), and on a **fixed mesh** separately tighten iterative
+residuals, angular/ray resolution, and outer-coupling tolerances to verify whether small variations
+are discretization error or solver/coupling noise. A sign change across 3 grids (`R ≤ 0`) can
+occur even from the difference of two smooth monotone QoIs (e.g. `T_max − T_min`) and does not
+by itself prove the exact limit was bracketed. Also use `expm1(p · ln(r))` in place of `r^p − 1`
+to avoid catastrophic cancellation as `r → 1`. [S17][S18]
 
-### 5.6 The pragmatic version (when full GCI is overkill)
+### 5.6 The pragmatic version (for exploration / DIAGNOSTIC runs)
 At minimum: run **≥ 3 meshes**, plot **QoI vs DOF (or vs 1/h)**, and **refine until the QoI
 changes by less than your tolerance** (commonly **< 2–5%** between the two finest meshes for
-general work; tighter for certification). A flat tail on the QoI-vs-mesh curve is the visual
-proof of mesh independence; the GCI just quantifies the residual band. Always report which
-mesh was used and the convergence evidence. [S15][S22]
+general exploration; tighter for certification). A small fine-grid spread is useful **DIAGNOSTIC**
+evidence, not a proof of asymptotic convergence — a flat-looking curve can still be pre-asymptotic
+or contaminated by a competing error term, so formal verification still requires the corroborated
+GCI checks above. Always report which mesh was used and the convergence evidence. [S15][S22]
 
 > Pitfall: "the solver converged" (residuals/equilibrium) ≠ "the mesh converged"
 > (discretization). They are independent. Report both. [S1*][S15]
@@ -623,16 +632,20 @@ classifiable stress from peaks. [S14][S24][S25]
 10. **Judging mesh by *average* quality.** The worst elements in the QoI region drive error
     and divergence. Fix: isolate worst elements by metric (Jacobian < 0, skewness/AR maxima).
     [S4][S11]
-11. **Defeaturing the feature that matters / not defeaturing the ones that don't.** Fix:
-    run an explicit **pre-mesh defeaturing check** before meshing — suppress far-field small
-    fastener holes, cosmetic chamfers, logos, and assembly overlaps (which explode tet and
-    S2S radiation facet counts and create sliver angles), while keeping QoI-driving fillets
-    and functional openings (e.g., optical/thermal apertures). When filling bolt holes on a
-    contact seat, preserve the exact physical conductance (`h_c_eff = h_c · A_CAD / A_mesh`)
-    or imprint the exact seat boundary. On thin curved shells/cylinders (wall thickness `t`,
-    radius `R`), check circumferential chord sagitta `δ ≈ h²/(8R) ≪ t` so linear chords or
-    curved quadratic mid-side nodes do not cross the opposite wall (use straight-sided
-    `TET10` / sufficient circumferential segments). [S15]
+11. **Defeaturing the feature that matters / not defeaturing the ones that don't — and
+    skipping geometry-fidelity checks.** Fix: keep the chain **`source CAD → agreed idealization
+    → mesh`** explicit. Defeature far-field nuisances (tiny fasteners, cosmetic chamfers, logos)
+    when justified, while keeping QoI-driving fillets, intentional interferences, and functional
+    apertures; if bolt holes on a contact seat are filled, review whether area-scaling of `h_c`
+    is valid (`references/thermal-contact-resistance.md` §1). Compare the **mesh** against the
+    **agreed idealized geometry** (not a universal `%` cutoff against raw CAD, which falsely
+    rejects legitimate simplifications and can hide canceling local errors): check per-body
+    volume **and local wall thickness** for solids, `∫ t dA` and offsets for shells, and
+    `∫ A ds` and cross-section properties for beams. On thin curved walls (thickness `t`, radius
+    `R`), evaluate chord sagitta `δ ≈ h²/(8R)` using the actual chord in the curved direction
+    (e.g. `h = 22 mm` on `R = 65 mm` gives `δ ≈ 0.93 mm`, comparable to a `1 mm` wall) and
+    resolve curvature evenly across inner and outer faces — straight-sided `TET10` alone does
+    not guarantee geometric or field accuracy. [S15]
 12. **Comparing raw von Mises to allowable in code work.** Fix: linearize on an SCL with
     enough through-thickness nodes (≥9 raw, ~5 with interpolation) and categorize. [S14][S25]
 13. **Abrupt size jumps / high growth rate.** Creates artificial gradients & bad elements.

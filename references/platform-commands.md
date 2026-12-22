@@ -216,7 +216,13 @@ The **direction** below is confirmed, but the **exact flag/option spelling is re
 - **Abaqus headless (`noGUI`):** run full CAE scripting without a GUI via `abaqus cae noGUI=script.py` (include `from abaqus import *; executeOnCaeStartup()` — note `abaqus python` alone omits the CAE modules). Run solver jobs via `abaqus job=myjob input=model.inp interactive` (or background) and read `.odb` files headless via `abaqus python` + `odbAccess`. Verify Python 2 vs Python 3 kernel per release (Abaqus 2024+ moved to Python 3). `[DOCS-ONLY]`
 - **Wider PyAnsys headless clients:** **PyAEDT** (`from ansys.aedt.core import Hfss; Hfss(non_graphical=True, new_desktop=True)`), **PyPrimeMesh** (`ansys.meshing.prime`), **PyEnSight** (off-screen rendering), **PyOptiSLang / optiSLang Core Headless**, **PyHPS** (`ansys-hps-client`). Each parallel solver instance checks out its own license seat. `[VERIFIED-web]`
 - **Workbench / NX batch quirks:** PyMAPDL `*SET`/`*GET` needs no GUI; Workbench DesignXplorer needs `P#` parameters (`ARG1–ARG9` inputs, `my_` output prefix in Command objects); NX Open (`run_journal.exe`) often needs a pre-seeded `.sim` when `UGII_TEMPLATE_DIR`/`.pax` templates do not initialize in pure batch. `[DOCS-ONLY]`
-- **Cluster / container licensing:** submit batch commands directly via SLURM `sbatch` (or PyHPS). Pass `ANSYSLMD_LICENSE_FILE=PORT@HOST` — FlexNet needs **both** the `lmgrd` port (typically `1055`) and the vendor-daemon port (typically `2325`) reachable across firewalls. `[DOCS-ONLY]`
+- **Cluster / container licensing:** submit batch commands directly via SLURM `sbatch` (or PyHPS). Pass `ANSYSLMD_LICENSE_FILE=PORT@HOST` — FlexNet needs **both** the `lmgrd` port (typically `1055`) and the vendor-daemon port reachable across firewalls (the vendor-daemon port is configured separately on the `VENDOR`/`DAEMON` line; note port `2325` is Ansys Licensing Interconnect, not the vendor daemon). `[DOCS-ONLY]`
+- **Minimal solver smoke test (new/changed deck or extractor):** before running a full 3D model through a new deck generator or post-processor, run a 1-element / 2-face analytical check to verify face numbering, sign conventions, units, and echoed solver options — e.g. in MAPDL:
+  ```apdl
+  ! 1 SOLID291 tet: fix all nodes at 100 K, apply CONV (h=10, Tbulk=200) on face 2 (area=0.5) -> Q = 500 W
+  ! Compare FSUM vs PRRSOL,HEAT signs and inspect echoed TOFFST/RADOPT values in the .out log.
+  ```
+  Repeat whenever the solver release, export routine, or extraction query changes.
 
 ---
 

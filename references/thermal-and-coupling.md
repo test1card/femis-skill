@@ -89,8 +89,13 @@ solution** and converges slowly. Get the bookkeeping right first, then help conv
   mistake — e.g. white paint / OSRs have low α, high ε by design.
 - **Enclosure view factors must satisfy the laws:** **summation (row-sum) rule
   Σⱼ Fᵢⱼ = 1** for every surface i in a closed enclosure (include self-view Fᵢᵢ for concave
-  surfaces), and **reciprocity Aᵢ·Fᵢⱼ = Aⱼ·Fⱼᵢ**. **Check row-sums → 1.0** and confirm ΔF
-  between successive ray-count/resolution settings is below tolerance before trusting RADKs.
+  surfaces), and **reciprocity Aᵢ·Fᵢⱼ = Aⱼ·Fⱼᵢ**. Inspect **visible occluders, face normals,
+  reciprocity, and raw row-sums before any scaling/smoothing** (in MAPDL, e.g. `VFDI` /
+  view-factor diagnostics — smoothing such as `VFSM` can mask missing faces or an unclosed
+  cavity). For an **open** cavity, account explicitly for exchange with the ambient/space
+  temperature. Note that a closed contact or convective seat does **not** automatically act as
+  a radiation occluder unless included in the enclosure/radiation setup. Confirm ΔF between
+  successive ray-count/resolution settings is below tolerance before trusting RADKs.
 - **Radiosity** = total energy leaving a gray-diffuse surface (emission + reflection); the
   net-exchange equations are solved for radiosity J, then coupled to conduction.
 
@@ -108,8 +113,9 @@ solution** and converges slowly. Get the bookkeeping right first, then help conv
    ramping helps).
 2. **Start from an initial T near the expected final T** (cuts the T⁴ swing the solver must
    chase).
-3. **Under-/over-relax the radiative flux.** MAPDL `RADOPT` `FLUXRELX` default **0.1** for
-   stability; raise it (toward ~0.5) for non-radiation-dominant problems to speed up.
+3. **Tune radiosity solver controls carefully — verify echoed values against your release's docs.**
+   In MAPDL `RADOPT`, field positions and absolute-vs-relative tolerances are easy to mis-enter;
+   read the echoed settings in the `.out` log rather than relying on positional memory.
 4. Tighten the radiosity/temperature tolerance only after the above.
 5. **Check for missing or wrong radiation surfaces/contact pairs** — the usual real culprit,
    especially on thin parts where front/back faces get confused.
@@ -283,7 +289,14 @@ Therefore:
    makes it *worse* — **refine the mesh** instead. (And too-large Δt → `Fo > 0.5` inaccuracy.)
 3. Radiation in °C with **no absolute-temperature offset** → silent gross error.
 4. **One value for solar α and IR ε.**
-5. Not checking **view-factor row-sums → 1**, **enclosure facet budget**, or **recomputing RADKs** after geometry/optics change. Dense S2S view-factor storage and radiosity solves scale as `O(N_rad²)` — defeature tiny recessed fastener holes before meshing a cavity, verify watertight closure (residual leakage to a stray `SPCTEMP` breaks global heat balance), and cache/reuse view-factor files (`VFOPT,NEW` → `VFOPT,READ`) across parametric/coupled iterations on unchanged geometry.
+5. Not checking **visible occluders, face normals, reciprocity, and raw view-factor row-sums → 1**
+   before smoothing, or failing to recompute view factors/RADKs when geometry, face sets, or optics
+   change. Dense S2S view-factor storage and per-sweep matrix work scale as `O(N_rad²)` (not
+   necessarily total solve time) — defeature tiny recessed fasteners where justified before meshing
+   a cavity, account explicitly for open-cavity ambient exchange and non-radiating seats that still
+   block sight lines, and remember that reusing a cached view-factor file (`VFOPT,NEW` → `VFOPT,READ`)
+   requires identical radiation face membership, ordering, geometry, enclosure definitions, and
+   hemicube/ray settings — an unchanged STEP file alone is not sufficient.
 6. Phase change / steep cp(T) left on **Quasi** formulation → enthalpy/cp ignored; use
    **Full** + enthalpy.
 7. Treating bolted/pressed joints as **perfectly bonded**; ignoring the ±25–50% h_c
@@ -333,7 +346,7 @@ Transient time-stepping, oscillation, Crank–Nicolson vs backward Euler:
 Radiation / radiosity / view-factor convergence:
 - Ansys MAPDL Thermal Analysis Guide 2025 R1 (radiosity solver, ramping, RADOPT):
   https://ansyshelp.ansys.com/public/Views/Secured/corp/v251/en/pdf/ANSYS_Mechanical_APDL_Thermal_Analysis_Guide.pdf
-- Ansys Theory — Radiosity Solution Method (FLUXRELX default 0.1, segregated solve):
+- Ansys Theory — Radiosity Solution Method (segregated radiosity solve; check `RADOPT` field definitions per release):
   https://www.mm.bme.hu/~gyebro/files/ans_help_v182/ans_thry/thy_heat5.html
 - Sheldon Imaoka (Ansys), *ANSYS Tips & Tricks: Radiosity Solver in WB* — vendor memo, no
   canonical URL; see the Ansys MAPDL Thermal Analysis Guide and Ansys Theory radiosity refs above

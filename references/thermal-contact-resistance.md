@@ -49,6 +49,13 @@ design and cryogenics, and often a second-order one in air-cooled electronics.
 `Q = h_c · A · ΔT`.  Note: solver "conductance" `G` [W/K] for a coupling/conductor is
 `G = h_c · A`. Keep the per-area vs total distinction straight — it is the #1 unit error.
 
+*Defeatured contact-area scaling (conditional):* if small bolt holes on a bolted seat are filled during
+defeaturing (increasing meshed area from `A_CAD` to `A_mesh`), scaling a **constant** per-area
+`h_c,eff = h_c · (A_CAD / A_mesh)` preserves the nominal product `h_c · A` (e.g., `+4.2%` area →
+factor `0.960`, `+8.5%` → `0.922`). That scaling does **not** guarantee identical heat flow when
+`ΔT` is non-uniform across the seat, when `h_c(P)` varies with local contact pressure, or when the
+coupling already specifies total conductance `G` [W/K] directly.
+
 ---
 
 ## 2. Dependencies — direction and rough magnitude

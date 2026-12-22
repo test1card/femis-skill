@@ -64,9 +64,8 @@ CFX), Siemens Simcenter (3D, Nastran, STAR-CCM+, TMG) and Ansys Thermal Desktop 
 a cross-solver map for **Abaqus, LS-DYNA, MSC Nastran, COMSOL, OpenFOAM, SU2, CalculiX, Code_Aster** and more.
 It also includes the **optimization / calibration / model-updating** layer (optiSLang, DesignXplorer,
 PyMAPDL+SciPy, HEEDS/SHERPA, Simcenter & TMG Correlation, Nastran SOL 200) incl. **transient T(t) curve
-calibration**, a **V&V/UQ** layer (ASME V&V 10/20/40, NAFEMS), and — importantly — a precise
-**agent-can/can't + headless-vs-human contract** so it's unambiguous what an automation agent runs headless
-versus what a person must do in the GUI.
+calibration**, a **V&V/UQ** layer (ASME V&V 10/20/40, NAFEMS), **human checkpoints & visual review**
+(labeled renders/plots in chat plus explicit engineering ownership), and a **fail-closed executor contract**.
 
 ## Why it exists
 
@@ -293,7 +292,7 @@ The short version is:
 |---|---|
 | Helper scripts and small examples | Author-tested in CI with known values and error paths. |
 | Router claims | Source-backed in `references/claims-validation.md`; not an independent audit certificate. |
-| Reference corpus | Cited guidance with partial provenance tags; 7/31 files currently tagged. |
+| Reference corpus | Cited guidance with partial provenance tags; 7/30 guidance files currently tagged. |
 | Agent behavior | Historical Claude text comparison and a frozen offline decision rubric. |
 | Executor pairing | Documented contract and CLI gates (`--json`, fail-closed exit codes); full complex end-to-end solver trap suite not yet shipped. |
 

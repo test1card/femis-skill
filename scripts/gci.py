@@ -25,7 +25,7 @@ REJECTED / INCONCLUSIVE, never PASSED:
   * f1 == f2 == f3  -> INCONCLUSIVE (zero signal; p and GCI are undefined).
   * f1 == f2 != f3  -> INCONCLUSIVE (fine pair tied; check output precision/spacing).
   * f1 == 0 w/o tol -> INCONCLUSIVE (relative GCI undefined; supply --abs-tol).
-  * R <= 0          -> REJECT: oscillatory (QoI swings either side of the limit).
+  * R <= 0          -> REJECT: non-monotone (difference changes sign across grids).
   * R >= R_crit     -> REJECT: DIVERGING or zero-order (no positive p exists).
 A negative/non-finite/garbage uncertainty is never a PASS.
 
@@ -544,8 +544,8 @@ def _verdict(res):
     r_crit = res.get("r_crit", 1.0)
     # Reject non-converging data FIRST — a small/positive GCI is meaningless there.
     if R <= 0.0:
-        return ("REJECT - non-monotone (oscillatory) refinement (R<=0); the QoI swings either side of the "
-                "limit. GCI invalid; add a finer grid / fix the model.")
+        return ("REJECT - non-monotone (sign-changing) refinement (R<=0); monotone power-law GCI is invalid "
+                "(a sign change alone does not prove the limit was bracketed) — add a finer grid / fix the model.")
     if R >= r_crit:
         return (
             f"REJECT - DIVERGING or zero-order under refinement "

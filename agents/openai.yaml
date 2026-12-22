@@ -11,8 +11,8 @@ summary: >-
   multiphysics across Ansys, Abaqus, Nastran, LS-DYNA, COMSOL, OpenFOAM, Simcenter and
   Thermal Desktop. It governs engineering claims with a two-state status model (DIAGNOSTIC /
   VERIFIED), 5 hard engineering rules, GCI mesh-independence and V&V, a fail-closed solver
-  MCP contract, and a precise headless-vs-human boundary — without driving solvers or making
-  final engineering release decisions.
+  MCP contract, and human engineering checkpoints with visual review — without driving
+  solvers or making final engineering release decisions.
 keywords:
   - FEA
   - FEM
@@ -22,12 +22,12 @@ keywords:
   - simulation verification
   - V&V
   - human engineering judgment
-  - solver automation boundary
+  - visual review
   - headless
 use_when: >-
   Running, scripting, or automating FEM/CAE analysis; mesh-independence / GCI; verification
-  & validation; choosing elements / solvers / units; parsing .rst/.rth/.op2/.f06; or deciding
-  what an agent may do headless versus what a human must decide.
+  & validation; choosing elements / solvers / units; parsing .rst/.rth/.op2/.f06; or reviewing
+  boundary conditions, visual contours, and engineering claims.
 pair_with: >-
   A solver driver / executor (PyMAPDL, PyMechanical, an Abaqus / OpenFOAM driver, OASiS,
   or a CAE MCP). This skill is the brain; the executor is the hands.

@@ -5,15 +5,19 @@
 Pre-solve requirement alignment, independent read-only review pattern, scale-invariant GCI (`--abs-tol`, `--json`, fail-closed exit codes), and cleaner onboarding.
 
 - Align the requirement with the actual geometry/deck before launch, using a compact BC &
-  assumption table ordered by QoI impact and a pre-mesh defeature list (with contact-area
-  conductance compensation and S2S radiation facet-budget checks) for engineer sign-off.
-  Tighten `VERIFIED` to the stated quantity and purpose, restore default numerical
-  balance/residual thresholds, and move SHA-256 digests to the optional automated executor
-  contract.
-- Replace the rigid `Headless-vs-human boundary` table (and `references/agent-automation-boundary.md`)
-  with `Human checkpoints & visual review` (suggesting human checks and rendered screenshots/plots
-  in chat where visual verification or engineering judgment matters), folding reusable Abaqus,
-  PyAnsys, and HPC CLI notes into `references/platform-commands.md`.
+  assumption table ordered by QoI impact (including defeaturing when it changes load/heat
+  paths, contact, or visibility) and pre-solve checks of actual faces, areas, and load
+  integrals against independent targets. Tighten `VERIFIED` to the stated quantity and
+  purpose, restore default numerical balance/residual thresholds, and move SHA-256 digests to
+  the optional automated executor contract.
+- Replace the rigid `Headless-vs-human boundary` table (and `agent-automation-boundary.md`)
+  with `Human checkpoints & visual review` (verify headless support per solver version,
+  license, and session; share labeled renders/plots in chat where visual checks matter;
+  retain human ownership of engineering decisions and baseline overwrites), folding reusable
+  Abaqus, PyAnsys, and HPC CLI notes into `references/platform-commands.md`.
+- Add a minimal smoke-test and solver-echo verification step in `Step 0` for new or modified
+  decks/APIs/extractors, plus refined defeaturing, geometry-fidelity, radiation-closure, and
+  GCI convergence guidance in `references/`.
 - Add an independent read-only reviewer pattern (with an information barrier) before promoting
   critical or non-trivial results to `VERIFIED`, with an honest fallback when subagents are
   unavailable.

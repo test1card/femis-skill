@@ -19,7 +19,7 @@ python scripts/provenance_coverage.py --check
 | Examples | Calculator outputs (`gci-known-values`, `units-density-corruption`) and a single-mesh refusal template. | Small fixtures, not full 3D solver models. |
 | Skill packaging | YAML frontmatter, manifests, internal file paths and indexes. | Discovery and use depend on the host. |
 | Evaluation | Case consistency, leak-free neutral prompt formatting, structured JSON decisions, numeric fields, units and tolerances. | CI uses a simulated agent; text-only trials cannot establish real tool-using solver accuracy. |
-| Provenance | The generated [coverage table](references/provenance-coverage.md) matches the references. | Seven of 31 guidance files carry provenance tags. |
+| Provenance | The generated [coverage table](references/provenance-coverage.md) matches the references. | Seven of 30 guidance files carry provenance tags. |
 
 The [claims map](references/claims-validation.md) links selected router claims to standards,
 textbooks and vendor sources. Its qualifications matter. Recheck the underlying guidance for
