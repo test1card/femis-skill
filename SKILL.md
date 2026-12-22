@@ -14,7 +14,7 @@ metadata:
 # FEM / CAE — structural · thermal · CFD · multiphysics
 
 > **This skill governs engineering claims — it does not drive solvers or make final engineering decisions.**
-> Pair it with an executor/MCP (PyMAPDL, PyMechanical, PyFluent, OASiS, an Abaqus/OpenFOAM driver, or a CAE MCP):
+> Pair it with an executor/MCP (Ansys MAPDL/Mechanical/Fluent MCP, Siemens NX/Simcenter MCP, FreeCAD MCP, openPASO, PyAnsys, or an Abaqus/OpenFOAM/CalculiX driver):
 > the executor runs the model; this skill enforces engineering gates, discretization bounds, and human-judgment boundaries.
 > **This file is the router** — load a file from `references/` only when its topic is in play. Not for pure CAD or closed-form hand calcs.
 

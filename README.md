@@ -4,9 +4,12 @@
   <img src="assets/brand/femis-readme-hero.png" alt="FEMis — FEM claim governance" width="100%">
 </p>
 
-> **FEMis** helps a coding agent check whether a finite-element result supports a specific engineering claim.
-> It compares the requirements with the actual model, checks convergence and balances, and reports uncertainty
-> beside the requested quantity. A separate executor runs the solver. A qualified engineer owns design release.
+> **FEMis** is the verification and claim-governance layer for agentic FEM/CAE. Pair it with a solver
+> MCP server or scriptable executor (**Ansys MAPDL/Mechanical/Fluent MCP**, **Siemens NX/Simcenter MCP**,
+> **FreeCAD MCP**, **openPASO**, PyAnsys, Abaqus, OpenFOAM, CalculiX, COMSOL) — hand your agent a STEP
+> model or deck, align BCs and defeaturing before meshing, inspect renders in chat, and verify balances
+> and discretization uncertainty before any number is called **VERIFIED**. A separate executor runs the
+> solver; a qualified engineer owns design release.
 
 ## Try it in a minute
 
@@ -47,7 +50,7 @@ when_to_use:
   - headless / batch solving; parsing .rst / .rth / .op2 / .f06 results
   - reviewing boundary conditions, defeaturing, visual contours, and engineering claims before sign-off
 not_for: [driving solvers (pair with an executor), pure CAD modeling, closed-form hand calcs]
-pair_with: [PyMAPDL, PyMechanical, PyFluent, Abaqus, OpenFOAM, MSC/Simcenter Nastran, COMSOL, OASiS, CAE MCP]
+pair_with: [ansys/pymapdl-mcp, ansys/pymechanical-mcp, ansys/pyfluent-mcp, Siemens NX/Simcenter MCP, FreeCAD MCP, openPASO, PyAnsys, Abaqus, OpenFOAM, CalculiX, Elmer, Nastran, COMSOL]
 physics: [structural, thermal, CFD, electromagnetics, vibro-acoustics/NVH, multibody, multiphysics, fracture, fatigue, composites, buckling, explicit-dynamics]
 manifests: [skills_index.json, references_index.json, agents/openai.yaml]
 license: Apache-2.0
@@ -161,12 +164,26 @@ tests/
 The agent loads individual references as needed. CI runs pytest on Python 3.10–3.13.
 Live model comparisons are opt-in.
 
+## Pairing With CAE MCP Servers & Executors
+
+`femis` is designed to sit at the top of a modern agentic CAE stack as the **governance layer** — the
+MCP server or CLI driver executes the model; `femis` governs setup alignment, balances, mesh convergence,
+and what may be claimed.
+
+| Ecosystem | MCP servers & scriptable executors | Notes |
+|---|---|---|
+| **Ansys** | [`ansys/pymapdl-mcp`](https://github.com/ansys/pymapdl-mcp), [`ansys/pymechanical-mcp`](https://github.com/ansys/pymechanical-mcp), [`ansys/pyfluent-mcp`](https://github.com/ansys/pyfluent-mcp), PyMAPDL / PyMechanical / PyFluent / PyAEDT / PyDPF | Official Apache-2.0 PyAnsys MCP servers + headless batch (`ansys -b`, `fluent -g`) |
+| **Siemens NX & Simcenter** | [`DreamEnding/NX_MCP`](https://github.com/DreamEnding/NX_MCP), [`skyf0l/siemens-nx-mcp`](https://github.com/skyf0l/siemens-nx-mcp), [`mingfeng6684/nxopen-mcp`](https://github.com/mingfeng6684/nxopen-mcp), [`RHerAle/starccm-mcp`](https://github.com/RHerAle/starccm-mcp), [`SometingGBBB/Simcenter-Amesim-MCP`](https://github.com/SometingGBBB/Simcenter-Amesim-MCP), Simcenter Nastran / NXOpen batch | Community MCP bridges + standalone Nastran (`nastran`) and NX journals |
+| **CAD & Open-Source CAE** | [`neka-nat/freecad-mcp`](https://github.com/neka-nat/freecad-mcp), [`sandraschi/freecad-mcp`](https://github.com/sandraschi/freecad-mcp), [`open-PASO/openPASO`](https://github.com/open-PASO/openPASO) *(formerly OASiS)*, Gmsh, CalculiX, Elmer, OpenFOAM, FEniCSx, Code_Aster, ParaView | Open CAD/mesh/solver MCPs and Linux-native batch pipelines |
+| **Other commercial solvers** | Abaqus (`abaqus cae noGUI=` / `odbAccess`), COMSOL (`comsol batch` / JPype), Thermal Desktop (`OpenTD`), LS-DYNA, MSC Nastran | Scriptable CLI/API executors paired with the fail-closed contract in `SKILL.md` |
+
+*Listing an external MCP server is interoperability guidance, not a security or accuracy endorsement of
+third-party code; enforce the fail-closed boundary in `SKILL.md`.*
+
 ## Recommended Agentic CAE Workflow
 
-`femis` is designed to sit at the top of an agentic CAE stack as the **governance layer**. It works best when
-paired with solver executors, geometry/mesh tools, and post-processing scripts.
-
-A robust workflow looks like this:
+A typical live session ("here is the STEP assembly, Ansys/Simcenter/FreeCAD MCP is connected, `femis`
+is loaded — let's discuss BCs and run") follows this sequence:
 
 1. **Intake / BC & assumption table** — align the requirement with the actual geometry/deck before
    meshing or launch: define the objective, QoI, materials, constraints, load cases, acceptance tolerance,
@@ -175,55 +192,32 @@ A robust workflow looks like this:
    and load integrals against independent targets before launch.
    *Human-owned decisions:* load basis, allowables, design code, idealization, baseline overwrites, and final design acceptance.
 
-2. **Governance / status discipline** — use `femis` to classify every run as **DIAGNOSTIC** (setup/debug check; never
+2. **Governance / status discipline** — classify every run as **DIAGNOSTIC** (setup/debug check; never
    quoted as an engineering result) or **VERIFIED** (all 5 hard engineering rules satisfied).
 
-3. **Geometry, meshing & visual checkpoints** — use the appropriate geometry/meshing tool (FreeCAD, Gmsh,
-   PyPrimeMesh, PyMechanical, or a commercial meshing API), verify headless support for the installed solver
-   version/license, and drop labeled renders/plots into chat for risky spots (BC/contact faces, thin walls,
-   holes, solved contours). When authoring a new deck template or changing BC/load syntax, API wrappers, or
-   extractors, run a minimal analytical smoke test and read back the solver's echoed options first. `femis`
-   governs mesh adequacy; it is not itself a mesher.
+3. **Geometry, meshing & visual checkpoints** — drive geometry and meshing via MCP or API (FreeCAD MCP,
+   Gmsh, PyPrimeMesh, PyMechanical, NXOpen), verify headless support for the installed solver version and
+   license, and drop labeled renders/plots into chat for risky spots (BC/contact faces, thin walls, holes,
+   solved contours). When authoring a new deck template or changing BC/load syntax, API wrappers, or
+   extractors, run a minimal analytical smoke test and read back the solver's echoed options first.
 
-4. **Solver execution** — pair with a fail-closed executor/MCP that runs models (zero `exec()`/`eval()`, strict
-   path-jail, APDL `/SYS` denylist, real binary result parsing), for example:
-   - [OASiS](https://github.com/Hereon-InstituteMS/OASiS)
-   - PyMAPDL / PyMechanical / PyFluent
-   - Abaqus Python or `noGUI`
-   - OpenFOAM scripts or MCPs
-   - COMSOL batch / API workflows
-   - Nastran + pyNastran
-   - PyAEDT for electromagnetics
-   - internal CAE driver skills or MCP servers
+4. **Fail-closed solver execution** — run through an MCP server or batch executor with zero
+   `exec()`/`eval()`, strict workspace path-jail, APDL `/SYS` denylist, and real binary/output result
+   parsing (`.rth`, `.rst`, `.op2`, `.odb`, `.out`).
 
-   The executor runs the solve. `femis` governs the claim.
-
-5. **Verification** — check applicable balances, residuals, units, singularities and discretization.
-   For a final mesh study, use at least three grids and confirm the order with an independently
-   justified formal order or a fourth grid. Compare the estimate with the project tolerance.
+5. **Verification** — check applicable balances, residuals, units, singularities, and discretization.
+   For a final mesh study, use at least three systematically refined grids (`r ≥ 1.3`) and corroborate the
+   order with an independently justified formal order or a fourth grid (`scripts/gci.py --abs-tol --json`).
 
 6. **Post-processing, trace & independent review** — record the requirement↔deck mapping, solver version,
-   command or model ID, status, and each QoI with its uncertainty band, units and tolerance (automated
+   command or model ID, status, and each QoI with its uncertainty band, units, and tolerance (automated
    batch/MCP runners can also record SHA-256 digests in `run_manifest.json`). Keep full logs out of the
    prompt. For critical or non-trivial claims, run a fresh read-only reviewer with an information barrier
-   (seeing only the requirement, deck, raw results and deterministic gate outputs) before promoting to
+   (seeing only the requirement, deck, raw results, and deterministic gate outputs) before promoting to
    **VERIFIED**.
 
-7. **V&V / credibility review** — state validation evidence, uncertainty, applicability limits, model-form
-   risk, and the weakest credibility factor.
-
-8. **Human engineering decision** — the agent prepares the verified evidence; a qualified engineer owns final
-   design acceptance.
-
-This separation is intentional: solver executors run models; `femis` decides whether the resulting numbers
-are **DIAGNOSTIC** checks or **VERIFIED** engineering evidence.
-
-### Pairing With OASiS
-
-[OASiS](https://github.com/Hereon-InstituteMS/OASiS) is a natural companion for open-source FEM execution.
-It is an MCP server for multiple FEM backends; `femis` sits above that layer and governs claim quality,
-convergence evidence, provenance, and human-judgment boundaries. **Use OASiS to execute; use `femis` to
-decide what may be claimed** — one recommended executor, not a blessed default.
+7. **V&V / human decision** — state validation evidence, uncertainty, applicability limits, and the weakest
+   credibility factor; a qualified engineer owns final design acceptance.
 
 ## Install
 
