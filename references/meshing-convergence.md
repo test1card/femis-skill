@@ -298,6 +298,11 @@ to report mesh adequacy. [S1*][S16][S17][S18]
 3. Solve all three, extract QoI: f₁ (fine), f₂ (medium), f₃ (coarse).
 
 ### 5.2 Observed order of accuracy p
+For the monotone power-law fit in `scripts/gci.py`, check
+`0 < R = (f₂ − f₁)/(f₃ − f₂) < R_crit = ln(r₂₁)/ln(r₃₂)` first.
+The upper limit is 1 only for equal refinement ratios. If either difference vanishes,
+the triplet cannot resolve a positive observed order.
+
 With constant ratio r (r₂₁ = r₃₂ = r):
 
   **p = ln( (f₃ − f₂) / (f₂ − f₁) ) / ln(r)**
@@ -317,9 +322,12 @@ This is the zero-mesh-size extrapolated QoI; report it as the best estimate. [S1
 ### 5.4 Grid Convergence Index
   **GCI_fine (21) = F_s · |(f₁ − f₂)/f₁| / (r^p − 1) × 100%**
 
-- **Safety factor F_s = 1.25** when you have **3 grids** and a reliably observed p; **F_s = 3.0**
-  for a **2-grid** estimate (assumed p). The GCI is a ~95%-confidence numerical uncertainty
-  band. [S16][S17]
+- **Safety factor F_s = 1.25** when you have **3 grids** and a reliably observed p. Use **F_s = 3.0**
+  for a **2-grid** estimate (assumed p). Report GCI as an estimate of discretization uncertainty
+  without assigning a guaranteed coverage probability. [S16][S17]
+- If the reference value is zero (`f₁` for the fine pair or `f₂` for the coarse pair), the
+  corresponding percentage is undefined even when p is known. Near zero, compare absolute
+  changes in QoI units with a justified tolerance and state the limitation.
 - Report GCI as a **± band on the QoI**, e.g. "peak von Mises = 212 MPa, GCI_fine = 2.1%."
   A few % is typically acceptable for engineering; tighten for code/safety work. [S16][S18]
 
@@ -336,6 +344,9 @@ prove that the grids are in the asymptotic range (even a wildly wrong `p = 0.1` 
 1. **Compare `p_obs` against the scheme's formal order `p_formal`** (`|p_obs − p_formal| / p_formal`,
    or evaluate AR using `p_formal` via `scripts/gci.py ... --formal-order P`), and/or
 2. **Add a 4th grid** (`--grid4 h4 f4`) and confirm `p₁₂₃ ≈ p₂₃₄` across consecutive triplets.
+   With `r₄₃ = h₄/h₃ < 1.3`, agreement alone leaves an otherwise satisfactory study at `WARN`.
+   An independently justified formal order can still corroborate p. Investigate disagreement
+   between triplets even if the formal order matches.
 
 If `p_obs` is far from `p_formal` or jumps between triplets, your grids are too coarse or
 convergence is contaminated (e.g. singularity, loose solver tolerance); refine further before
@@ -532,7 +543,9 @@ wanted; **full solid** when the through-thickness field itself is the deliverabl
 ### 6.2 What to do
 1. **Ignore it (most common, via Saint-Venant).** **St. Venant's principle:** local
    disturbances stay local — the field is correct **roughly one feature-size away** from the
-   singularity. **Read stress 1–2 elements away**, not at the singular node. Displacements,
+   singularity. **Sample at a fixed physical offset/coordinate** (~1 feature size away, held
+   constant across all refinement levels — never "1–2 elements away", which moves the probe
+   point as the mesh refines). Displacements,
    reactions, and stress *integrals* are also correct despite the singularity, so for
    stiffness/load-transfer QoIs you can ignore it entirely. **Defeaturing** sharp corners is
    the deliberate use of this. [S19][S21]
@@ -589,8 +602,8 @@ classifiable stress from peaks. [S14][S24][S25]
 1. **Reporting equilibrium/solver convergence as if it were mesh convergence.** Fix: always
    run ≥3 meshes + GCI / QoI-vs-mesh plot. [S15][S1*]
 2. **Reading peak stress at a sharp corner / point load / restraint and refining it.** It
-   never converges. Fix: model the fillet, distribute the load, or read 1–2 elements away
-   (St. Venant). [S19][S20][S21]
+   never converges. Fix: model the fillet, distribute the load, or sample at a fixed physical
+   offset away from the singularity (St. Venant) held constant across all grids. [S19][S20][S21]
 3. **Linear tets (TET4) for stress.** Over-stiff, inaccurate. Fix: TET10 or hex. [S5][S7]
 4. **Fully-integrated linear elements in bending → shear locking (~34% too stiff).** Fix:
    2nd-order, reduced integration, or incompatible modes; ≥4 elements through thickness. [S3]
@@ -638,9 +651,9 @@ classifiable stress from peaks. [S14][S24][S25]
   quality > 0.2, aspect ratio < ~20 in stress regions (tet < 16), growth rate ≤ 1.5. [S4][S10][S11]
 - **Through-thickness:** ≥ 4 linear or 1–2 quadratic elements; ≥ ~12 elements around a hole/fillet
   circumference; ≥ 5 quadratic elements through wall on any SCL. [S3][S12][S25]
-- **Convergence:** ≥ 3 grids, refinement ratio r ≥ 1.3, 0 < R < 1, report GCI (F_s=1.25 for 3 grids)
-  and verify asymptotic range via `p_obs` vs `p_formal` or a 4th grid (not equal-r 3-grid AR alone,
-  which degenerates to `|f₁/f₂|`); QoI change < 2–5% between two finest meshes. [S16][S17][S18]
+- **Convergence:** ≥ 3 grids, r ≥ 1.3, `0 < R < ln(r₂₁)/ln(r₃₂)`. Report GCI (F_s=1.25 for 3 grids)
+  and compare `p_obs` with `p_formal` or a 4th grid (§5.5). Check the fine-pair QoI change
+  against the study tolerance. [S16][S17][S18]
 - **Error estimation:** for a one-solve error band, use a recovery (ZZ/SPR) or residual a-posteriori
   estimator (effectivity θ → 1) to *target* refinement; for a single-number QoI use goal-oriented
   (DWR) marking; recovery error and GCI must agree in the asymptotic range. [S26][S30][S31] (§5A/§5B)

@@ -1,5 +1,5 @@
 {
-  "_comment": "Minimal run trace for one solve (NAFEMS R0033 core). Copy, fill, write next to results. Synthetic placeholder values below.",
+  "_comment": "Minimal run trace for one solve (NAFEMS R0033 core). Copy, fill, write next to results. Optional sha256 fields are for automated batch/MCP runners.",
   "timestamp": "2026-01-01T00:00:00Z",
   "status": "DIAGNOSTIC",
   "_status_enum": ["DIAGNOSTIC", "VERIFIED"],
@@ -7,12 +7,18 @@
   "solver_version": "2026R1 (v261)",
   "command_line": "ansys261 -b -dis -np 8 -i model.dat -o solve.out",
   "deck_path": "model.dat",
-  "deck_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "deck_sha256": null,
   "result_path": "model.rth",
-  "result_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "result_sha256": null,
   "units": "SI (m, kg, s, K, N, Pa, W)",
-  "qoi": { "name": "peak_temperature", "value": 0.0, "units": "K", "error_bound": "not yet computed" },
-  "gates_passed": ["units", "connectivity", "heat_balance"],
-  "gates_open": ["mesh_independence_GCI"],
-  "limitations": ["single mesh — GCI not yet run"]
+  "basis": {
+    "requirement": "Thermal specification §2, heat sink on x = 0 m",
+    "model_evidence": "Prescribed-temperature nodes have x = 0 m in global coordinates",
+    "independent_check": "Uniform heating expects peak temperature at the opposite insulated face"
+  },
+  "qoi": { "name": "peak_temperature", "value": null, "units": "K", "error_bound": null, "tolerance": null },
+  "gates_passed": [],
+  "gates_open": ["units", "connectivity", "heat_balance", "mesh_independence_GCI"],
+  "independent_review": "not_performed",
+  "limitations": ["template — populate after running checks"]
 }

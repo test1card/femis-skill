@@ -76,9 +76,15 @@ def test_gci_requires_ordered_grids():
         gci.gci(2.0, 305.2, 1.0, 306.1, 4.0, 308.5)  # h1 !< h2
 
 
-def test_gci_rejects_identical_fine_pair():
-    with pytest.raises(ValueError):
-        gci.gci(1.0, 305.2, 2.0, 305.2, 4.0, 308.5)  # e21 == 0
+def test_gci_tied_fine_pair_is_inconclusive(capsys):
+    res = gci.gci(1.0, 305.2, 2.0, 305.2, 4.0, 308.5)  # e21 == 0 while e32 != 0
+    assert res["regime"] == "fine_pair_tied"
+    assert res["status"] == "INCONCLUSIVE"
+    assert res["valid"] is False
+    rc = gci.main(["1.0", "305.2", "2.0", "305.2", "4.0", "308.5"])
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "INCONCLUSIVE" in out
 
 
 def test_gci_rejects_diverging_data():
@@ -140,7 +146,20 @@ def test_gci_unequal_ratio_sqrt_h_exact_p_half():
     assert res_pass["status"] == "PASS"
 
 
+def test_gci_unequal_ratios_can_reject_below_one():
+    # r21=1.5, r32=2. The equal-r cutoff would wrongly admit R=0.8.
+    res = gci.gci(1, 100, 1.5, 100.8, 3, 101.8)
+    assert res["r_crit"] < res["convergence_ratio_R"] < 1
+    assert res["status"] == "REJECT"
+
+
 def test_gci_zero_signal_is_inconclusive_and_exits_nonzero(capsys):
+    import math
+
+    all_zero = gci.gci(1, 0, 2, 0, 4, 0)
+    assert all_zero["status"] == "INCONCLUSIVE"
+    assert math.isnan(all_zero["qoi_change_21_pct"])
+
     res = gci.gci(1.0, 10.0, 1.5, 10.0, 2.25, 10.0)
     assert res["regime"] == "zero_signal"
     assert res["status"] == "INCONCLUSIVE"
@@ -158,6 +177,128 @@ def test_gci_zero_signal_is_inconclusive_and_exits_nonzero(capsys):
     assert rc_fo == 1
     assert "INCONCLUSIVE" in out_fo
     assert "n/a" in out_fo
+
+
+def test_gci_zero_reference_preserves_order_and_supports_abs_tol(capsys):
+    # f1 == 0: relative GCI is undefined -> INCONCLUSIVE (exit 1) without --abs-tol,
+    # but observed order p=2 and gci_fine_abs=1.25 are valid and PASS with --abs-tol 2.0.
+    rc = gci.main(["1", "0", "2", "3", "4", "15", "--formal-order", "2"])
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "f1 = 0" in out
+    assert "INCONCLUSIVE - relative GCI undefined" in out
+    assert "GCI_fine (abs)        = +/- 1.25" in out
+    assert "observed order p      = 2.000" in out
+
+    rc_tol = gci.main(["1", "0", "2", "3", "4", "15", "--formal-order", "2", "--abs-tol", "2.0"])
+    out_tol = capsys.readouterr().out
+    assert rc_tol == 0
+    assert "verdict               = PASS" in out_tol
+
+    # f2 == 0: GCI_coarse % is n/a, GCI_fine % is finite (41.667% -> FAIL), PASS with --abs-tol 2.0.
+    rc_f2 = gci.main(["1", "-3", "2", "0", "4", "12", "--formal-order", "2"])
+    out_f2 = capsys.readouterr().out
+    assert rc_f2 == 2
+    assert "f2 = 0" in out_f2
+    assert any(line.startswith("GCI_coarse") and "n/a" in line for line in out_f2.splitlines())
+    assert "observed order p      = 2.000" in out_f2
+
+    rc_f2_tol = gci.main(["1", "-3", "2", "0", "4", "12", "--formal-order", "2", "--abs-tol", "2.0"])
+    assert rc_f2_tol == 0
+
+
+def test_gci_abs_tol_is_scale_invariant_across_kelvin_and_celsius():
+    # Cryogenic 4 K vs -269.15 C: same physical band 0.625 K must give identical verdicts under abs_tol.
+    kelvin_fail = gci.gci(1, 4.5, 2, 6.0, 4, 12.0, formal_order=2.0, abs_tol=0.5)
+    celsius_fail = gci.gci(1, -268.65, 2, -267.15, 4, -261.15, formal_order=2.0, abs_tol=0.5)
+    assert kelvin_fail["gci_fine_abs"] == pytest.approx(0.625, abs=1e-9)
+    assert celsius_fail["gci_fine_abs"] == pytest.approx(0.625, abs=1e-9)
+    assert kelvin_fail["status"] == celsius_fail["status"] == "FAIL"
+
+    kelvin_pass = gci.gci(1, 4.5, 2, 6.0, 4, 12.0, formal_order=2.0, abs_tol=1.0)
+    celsius_pass = gci.gci(1, -268.65, 2, -267.15, 4, -261.15, formal_order=2.0, abs_tol=1.0)
+    assert kelvin_pass["status"] == celsius_pass["status"] == "PASS"
+
+
+def test_gci_json_output_and_fail_closed_exit_codes(capsys):
+    import json
+
+    # Bare 3-grid WARN exits 3 (fail-closed) and emits valid strict JSON.
+    rc_warn = gci.main(["1.0", "305.20", "2.0", "306.10", "4.0", "308.50", "--json"])
+    payload_warn = json.loads(capsys.readouterr().out)
+    assert rc_warn == 3
+    assert payload_warn["status"] == "WARN"
+    assert payload_warn["exit_code"] == 3
+    assert payload_warn["gci_fine_abs"] == pytest.approx(0.675, abs=1e-3)
+
+    # Corroborated PASS exits 0.
+    rc_pass = gci.main(["1", "100.1", "2", "100.4", "4", "101.6", "--formal-order", "2", "--json"])
+    payload_pass = json.loads(capsys.readouterr().out)
+    assert rc_pass == 0
+    assert payload_pass["status"] == "PASS"
+    assert payload_pass["exit_code"] == 0
+
+    # Zero-signal INCONCLUSIVE serializes NaN fields as JSON null and exits 1.
+    rc_inc = gci.main(["1", "10", "2", "10", "4", "10", "--json"])
+    payload_inc = json.loads(capsys.readouterr().out)
+    assert rc_inc == 1
+    assert payload_inc["status"] == "INCONCLUSIVE"
+    assert payload_inc["observed_order_p"] is None
+
+
+def test_gci_fs_floor_inclusive_boundaries_and_overflow_guards(capsys):
+    import json
+
+    # Fs < 1.0 must be rejected (cannot shrink GCI below Richardson error); Fs in [1.0, 1.25) caps at WARN.
+    assert gci.main(["1", "101", "2", "104", "4", "116", "--formal-order", "2", "--abs-tol", "0.1", "--fs", "0.01", "--json"]) == 2
+    err_payload = json.loads(capsys.readouterr().out)
+    assert err_payload["status"] == "ERROR"
+
+    rc_low_fs = gci.main(["1", "100.1", "2", "100.4", "4", "101.6", "--formal-order", "2", "--abs-tol", "0.2", "--fs", "1.0", "--json"])
+    low_fs_payload = json.loads(capsys.readouterr().out)
+    assert rc_low_fs == 3
+    assert low_fs_payload["status"] == "WARN"
+    assert low_fs_payload["Fs"] == 1.0
+
+    # Inclusive boundary invariance across 0 C vs 273.15 K (exact band = 0.125), both sides of threshold.
+    assert gci.main(["1", "0", "2", ".3", "4", "1.5", "--formal-order", "2", "--abs-tol", ".125"]) == 0
+    assert gci.main(["1", "273.15", "2", "273.45", "4", "274.65", "--formal-order", "2", "--abs-tol", ".125"]) == 0
+    assert gci.main(["1", "0", "2", ".3", "4", "1.5", "--formal-order", "2", "--abs-tol", ".124999999999"]) == 2
+    assert gci.main(["1", "273.15", "2", "273.45", "4", "274.65", "--formal-order", "2", "--abs-tol", ".124999999999"]) == 2
+    assert gci.main(["1", "0", "2", ".00003", "4", ".00015", "--formal-order", "2", "--abs-tol", ".0000125"]) == 0
+    assert gci.main(["1", "273.15", "2", "273.15003", "4", "273.15015", "--formal-order", "2", "--abs-tol", ".0000125"]) == 0
+    capsys.readouterr()
+
+    # Exact 25% formal-order and 4-grid order-tolerance boundaries, both sides and offset-invariant.
+    assert gci.main(["1", "0", "4", ".7", "16", "6.3", "--formal-order", "2", "--abs-tol", ".2"]) == 0
+    assert gci.main(["1", "273.15", "4", "273.85", "16", "279.45", "--formal-order", "2", "--abs-tol", ".2"]) == 0
+    assert gci.main(["1", "0", "4", ".7", "16", "6.3", "--grid4", "64", "95.9", "--abs-tol", ".2"]) == 0
+    assert gci.main(["1", "0", "4", ".7", "16", "6.3", "--grid4", "64", "95.89999", "--abs-tol", ".2"]) == 0
+    assert gci.main(["1", "0", "4", ".7", "16", "6.3", "--grid4", "64", "95.90001", "--abs-tol", ".2"]) == 3
+    capsys.readouterr()
+
+    # Exact ratio boundary 1.69 / 1.3 == 1.2999999999999998 in float64 must still pass >= 1.3.
+    res_r = gci.gci(0.325, 100.105625, 0.65, 100.4225, 1.3, 101.69, h4=1.69, f4=102.8561)
+    assert res_r["four_grid"]["corroborates"] is True
+    assert res_r["status"] == "PASS"
+
+    # Tiny resolvable signal on top of 273.15 K must match 0 C (exact Decimal differences).
+    assert gci.main(["1", "0", "2", "3e-11", "4", "1.5e-10", "--formal-order", "2", "--abs-tol", "1e-9"]) == 0
+    assert gci.main(["1", "273.15", "2", "273.15000000003", "4", "273.15000000015", "--formal-order", "2", "--abs-tol", "1e-9"]) == 0
+    capsys.readouterr()
+
+    # Richardson overflow must REJECT, never PASS with null f_exact.
+    rc_ovf = gci.main(["1", "1.79e308", "2", "1.76e308", "4", "1.64e308", "--formal-order", "2", "--json"])
+    ovf_payload = json.loads(capsys.readouterr().out)
+    assert rc_ovf == 2
+    assert ovf_payload["status"] == "REJECT"
+    assert ovf_payload["richardson_f_exact"] is None
+
+    # Duplicate CLI options and mixed --help must fail cleanly with exit 2.
+    assert gci.main(["1", "101", "2", "104", "4", "116", "--formal-order", "2", "--abs-tol", "0.1", "--abs-tol", "2"]) == 2
+    capsys.readouterr()
+    assert gci.main(["1", "101", "2", "104", "4", "116", "--formal-order", "--help", "--json"]) == 2
+    capsys.readouterr()
 
 
 def test_gci_small_unit_qoi_is_scale_invariant():
@@ -258,6 +399,31 @@ def test_gci_four_grid_order_check():
     assert gci._verdict(res_bad).startswith("MARGINAL")
 
 
+def test_gci_fourth_grid_spacing_matters_even_for_exact_order():
+    # f(h) = 100 + 0.1*h². A nearly duplicate grid cannot promote WARN to PASS.
+    grids = (1, 100.1, 2, 100.4, 4, 101.6)
+    weak = gci.gci(*grids, h4=4.04, f4=101.63216)
+    assert weak["four_grid"]["consistent"]
+    assert not weak["four_grid"]["corroborates"]
+    assert weak["status"] == "WARN"
+    assert any("r43=1.010" in warning for warning in weak["warnings"])
+
+    boundary = gci.gci(*grids, h4=5.2, f4=102.704)
+    assert boundary["four_grid"]["corroborates"]
+    assert boundary["status"] == "PASS"
+
+
+def test_gci_formal_order_and_weak_fourth_grid():
+    grids = (1, 100.1, 2, 100.4, 4, 101.6)
+    # An independently known order is sufficient, unless the data contradict it.
+    agreement = gci.gci(*grids, formal_order=2, h4=4.04, f4=101.63216)
+    assert not agreement["four_grid"]["corroborates"]
+    assert agreement["status"] == "PASS"
+    disagreement = gci.gci(*grids, formal_order=2, h4=4.04, f4=101.7)
+    assert not disagreement["four_grid"]["consistent"]
+    assert disagreement["status"] == "MARGINAL"
+
+
 @pytest.mark.parametrize(
     "kwargs",
     [
@@ -269,6 +435,9 @@ def test_gci_four_grid_order_check():
         dict(h1=1.0, f1=305.2, h2=2.0, f2=306.1, h3=4.0, f3=308.5, formal_order=float("inf")),
         dict(h1=1.0, f1=305.2, h2=2.0, f2=306.1, h3=4.0, f3=308.5, formal_order=0.0),
         dict(h1=1.0, f1=305.2, h2=2.0, f2=306.1, h3=4.0, f3=308.5, h4=8.0, f4=float("nan")),
+        dict(h1=1.0, f1=305.2, h2=2.0, f2=306.1, h3=4.0, f3=308.5, abs_tol=0.0),
+        dict(h1=1.0, f1=305.2, h2=2.0, f2=306.1, h3=4.0, f3=308.5, abs_tol=-0.5),
+        dict(h1=1.0, f1=305.2, h2=2.0, f2=306.1, h3=4.0, f3=308.5, abs_tol=float("nan")),
     ],
 )
 def test_gci_rejects_nonfinite_and_invalid_parameters(kwargs):

@@ -57,15 +57,15 @@ Never trust a single mesh. Demonstrate the reported quantity of interest (QoI) i
 **Grid Convergence Index (GCI)** — the ASME V&V 20 / *J. Fluids Eng.* publication-standard method (Roache 1994; Celik et al. 2008). Requires **≥ 3 systematically refined grids** (coarse h₃, medium h₂, fine h₁):
 
 1. **Refinement ratio** `r = h_coarse / h_fine`; keep `r ≥ 1.3` (recommended) and as uniform as possible across levels.
-2. **Observed order of accuracy** from three solutions φ₁, φ₂, φ₃:
+2. **Observed order of accuracy** from three solutions φ₁, φ₂, φ₃. For a monotone power law first require `0 < (φ₂ − φ₁)/(φ₃ − φ₂) < ln(r₂₁)/ln(r₃₂)`. With equal ratios use
    `p = ln( (φ₃ − φ₂) / (φ₂ − φ₁) ) / ln(r)`
    (general unequal-ratio form solved iteratively per Celik/Roache). Compare p to the formal order; a wildly off p signals you are **not in the asymptotic range**.
 3. **Richardson extrapolation** to estimate the grid-independent value:
    `φ_exact ≈ φ₁ + (φ₁ − φ₂)/(r^p − 1)`.
-4. **GCI** (reported as a percentage error band on the fine grid):
-   `GCI = (F_s · |e|) / expm1(p · ln r)`, with relative error `e = (φ₂ − φ₁)/φ₁` (using `expm1(p · ln r)` for `r^p − 1` avoids catastrophic cancellation as `r → 1`).
+4. **GCI** as a percentage on the fine grid. For zero reference values use an absolute comparison in QoI units instead.
+   `GCI (%) = 100 · F_s · |e| / expm1(p · ln r₂₁)`, with relative error `e = (φ₂ − φ₁)/φ₁`. The `expm1` form avoids cancellation as `r → 1`.
    **Safety factor F_s = 1.25 when using 3+ grids** (the recommended, calibrated value); **F_s = 3.0 when only 2 grids are available** (much more conservative — and a sign you should add a third).
-5. **Asymptotic-range check (watch the 3-grid AR degeneracy):** the textbook ratio `GCI₂₃ / (r^p · GCI₁₂) ≈ 1` is **algebraically degenerate** when `r₂₁ ≈ r₃₂` — and in general whenever `p` is the exact observed order solved from those same 3 grids — because it reduces identically to `|φ₁ / φ₂|` and therefore does **not** prove asymptotic-range convergence. To genuinely confirm asymptotic-range behavior, compare observed `p` against the scheme's **formal order** `p_formal` (`|p_obs − p_formal| / p_formal`, or evaluate AR with `p_formal` via `scripts/gci.py --formal-order P`), and/or add a **4th grid** (`--grid4 h4 f4`) to confirm `p₁₂₃ ≈ p₂₃₄`. If `p_obs` diverges sharply from `p_formal` or across triplets, refine further — the error band is unreliable.
+5. **Asymptotic-range check.** With p fitted to the same three grids, `GCI₂₃ / (r₂₁^p · GCI₁₂)` reduces to `|φ₁ / φ₂|` and provides no independent evidence. Compare observed p with an independently justified formal order (`scripts/gci.py --formal-order P`) or add a fourth grid (`--grid4 h4 f4`). Require `r₄₃ ≥ 1.3` for the fourth grid to corroborate `p₁₂₃ ≈ p₂₃₄`. Investigate disagreement before relying on the estimate.
 
 **Reporting rule:** state the QoI **with its GCI band** (e.g. "σ_max = 102 ± 2 MPa, GCI = 1.9 %"), not a bare number. Different QoIs converge at different rates — *higher-order/local quantities (peak stress, wall flux) converge slower than integral quantities (total reaction, drag, total heat).* Verify the specific quantity you will report.
 
@@ -166,7 +166,7 @@ Same idea, more PDE/M&S-centric; rate each element on **maturity 0–3**, with t
 Map the **result status** to a **target credibility level** (set the per-factor targets from the COU's consequence):
 - **DIAGNOSTIC** ≈ low — setup, mesh, connectivity, or root-cause check only; do **not** score it for credibility or report its numbers as engineering conclusions.
 - **VERIFIED (exploratory)** ≈ mid — sanity checks done, stated single-/two-mesh discretization estimate, limitations explicit.
-- **VERIFIED (final / high-consequence, GCI-backed)** ≈ high — every factor at its risk-required level, 3-grid GCI with non-degenerate asymptotic check, and the **run trace / manifest carrying the CAS/PCMM scores** (§7).
+- **VERIFIED (final / high-consequence, GCI-backed)** ≈ high — every factor at its risk-required level, 3-grid GCI with corroborated observed order, and (when required by the project/COU) the **run trace / manifest carrying the CAS/PCMM scores** (§7).
 
 Surfacing the **weakest factor / weakest element** is the deliverable's most useful single statement even when the method does not formally roll up by the minimum. These scores belong alongside the run trace/manifest rather than buried in a separate document.
 
@@ -228,7 +228,7 @@ The run manifest + runs-index above govern *one* analysis; an organization must 
   - **Version-control** models, inputs, and results — not just the geometry, but mesh, material cards, BC/load sets, and solver version.
   - Maintain a **digital-thread / traceability link from each result to the engineering decision or requirement it informed** — a result with no decision it supports is orphaned; a decision with no traceable result behind it is unverified.
   - Keep an **audit trail** for reproducibility and **reuse**; apply **configuration management** to model versions. A result is only auditable if you can recover the exact model, mesh, materials, and solver version that produced it.
-- **Discipline for an agent:** keep a minimal trace alongside every VERIFIED result — solver version, launch command, SHA-256 of deck and result file, model revision, and (for high-consequence work) the §5b CAS/PCMM scores — without inventing multi-file paperwork.
+- **Discipline for an agent:** follow the single minimal trace in `SKILL.md` for every **VERIFIED** claim — requirement↔deck mapping, solver/version, command or model ID, status, and QoI ± uncertainty band with units and tolerance. Add SHA-256 digests when an automated batch/MCP runner manages files, and add §5b CAS/PCMM scores only when required by the project/consequence level — without inventing multi-file paperwork.
 
 ### 7.2 Structural margins & FE-model verification (apply the governing standard's numbers — don't invent margins)
 For load-bearing and especially spacecraft/aerospace structures, the credible result is not "max stress < allowable" but "max stress < allowable **after** the mandated factors, on a model that passed the standard's FE-verification checks." *(Thermal-prediction margins and thermal-model test-correlation are covered separately — see `references/thermal-and-coupling.md`.)*
@@ -253,7 +253,7 @@ For load-bearing and especially spacecraft/aerospace structures, the credible re
 5. Iterative & round-off error controlled (residual levels).
 6. **Validation** (if claimed): independent experimental comparison, `E` vs `u_val`, validation domain — and explicit note if results are used outside it (prediction/extrapolation).
 7. **UQ:** uncertainty sources classified (aleatory/epistemic), sensitivities, propagated **error bars** on the QoI.
-8. Trace metadata (solver version, deck/result SHA-256, mesh, materials, settings) and independent peer review.
+8. Trace metadata per `SKILL.md` (plus optional deck/result SHA-256 for automated runners, CAS/PCMM for high-consequence work, and independent peer review).
 
 ---
 

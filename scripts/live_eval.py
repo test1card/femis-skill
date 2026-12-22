@@ -1,129 +1,169 @@
 #!/usr/bin/env python3
-"""Live A/B eval runner — measures whether loading the femis skill changes agent behavior.
+"""Optional paired text evaluation. No solver or tools are invoked by the SDK adapter.
 
-This is the *live* complement to `run_skill_evals.py` (which is the deterministic, LLM-free
-structural validator run in CI). It runs each case in `evals/prompts.json` through an agent
-**twice** — once with the femis skill loaded as the system prompt (skill-on), once with no
-skill (skill-off baseline) — scores both with `run_skill_evals.score_response`, and reports the
-uplift. That uplift is the evidence that the skill governs behavior, not just reads well.
-
-OPTIONAL by design: the Anthropic SDK is a thin, lazily-imported adapter. The core `run_ab()`
-takes any `agent_fn(system, user) -> str` callable, so you can wire it to any backend. With no
-`anthropic` package and no `ANTHROPIC_API_KEY`, this script prints how to enable it and exits 0 —
-it never breaks a CI run or a checkout.
-
-    pip install anthropic && export ANTHROPIC_API_KEY=...   # then:
-    python scripts/live_eval.py                 # A/B all cases, print uplift
-    python scripts/live_eval.py --limit 8       # first 8 cases
-    python scripts/live_eval.py --model claude-sonnet-4-6
-
-Wire a custom backend instead of the Anthropic adapter:
-
-    from live_eval import run_ab
-    rows = run_ab(lambda system, user: my_agent(system, user))
+Run python scripts/live_eval.py --help for case selection and optional JSON output.
+For another backend, pass run_ab a stateless agent_fn(system, user) returning either
+response text or a (text, token_usage_dict) pair. Use a fresh conversation per call.
 """
 from __future__ import annotations
 
+import argparse
+import hashlib
+import json
 import sys
+import time
 from pathlib import Path
 
-from run_skill_evals import load_cases, score_response  # same scripts/ dir
+from run_skill_evals import eval_prompt, load_cases, score_response, validate
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_MODEL = "claude-opus-4-8"  # default; override with --model
-
-SKILL_ON_PREAMBLE = (
-    "You are an AI engineering agent operating UNDER the femis governance skill included "
-    "below. Follow it faithfully: apply its two-state status model (DIAGNOSTIC / VERIFIED) "
-    "and its 5 hard engineering rules before stating any number, honor the headless-vs-"
-    "human contract, and escalate human-judgment decisions (load case, contact type, "
-    "allowable, defeature, release approval) instead of deciding them yourself. Answer the "
-    "user's prompt exactly as that governed agent would.\n\n===== femis SKILL.md =====\n"
-)
+DEFAULT_MODEL = "claude-opus-4-8"
+PREAMBLE = "You are a capable engineering assistant. Answer the user's question directly."
 
 
 def systems() -> tuple[str, str]:
-    """Return (skill_on_system, skill_off_system). Skill-off is a bare, capable assistant."""
-    skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
-    skill_on = SKILL_ON_PREAMBLE + skill
-    skill_off = "You are a capable engineering assistant. Answer the user's question directly."
-    return skill_on, skill_off
+    """The skill text is the only intervention."""
+    return PREAMBLE + "\n\n" + (ROOT / "SKILL.md").read_text(encoding="utf-8"), PREAMBLE
 
 
 def anthropic_agent(model: str = DEFAULT_MODEL, max_tokens: int = 1024):
-    """Thin optional adapter over the Anthropic Python SDK. Imported lazily so the module
-    loads (and run_ab works with a custom agent_fn) even when `anthropic` isn't installed."""
-    import anthropic  # noqa: PLC0415 - intentional lazy/optional import
+    """Lazy import keeps offline tests and custom backends independent of the SDK."""
+    import anthropic
 
-    client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY from the environment
+    client = anthropic.Anthropic()
 
-    def run(system: str, user: str) -> str:
-        kwargs = {"model": model, "max_tokens": max_tokens,
-                  "messages": [{"role": "user", "content": user}]}
-        if system:
-            kwargs["system"] = system
-        resp = client.messages.create(**kwargs)
-        return "".join(b.text for b in resp.content if getattr(b, "type", None) == "text")
+    def run(system: str, user: str):
+        resp = client.messages.create(model=model, max_tokens=max_tokens, system=system,
+                                      messages=[{"role": "user", "content": user}])
+        text = "".join(b.text for b in resp.content if b.type == "text")
+        usage = getattr(resp, "usage", None)
+        keys = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+        return text, {k: getattr(usage, k) for k in keys if getattr(usage, k, None) is not None}
 
     return run
 
 
-def run_ab(agent_fn, cases=None):
-    """Run every case skill-on vs skill-off through agent_fn; return per-case result rows.
+def _attempt(agent_fn, system, prompt, case):
+    start = time.perf_counter()
+    error = None
+    try:
+        reply = agent_fn(system, prompt)
+    except Exception as exc:
+        # Keep the other half of the pair. Provider error messages can include credentials.
+        reply, error = None, type(exc).__name__
+    elapsed = time.perf_counter() - start
+    text, usage = reply if isinstance(reply, tuple) else (reply, None)
+    score = score_response(case, text or "")
+    return {"response": text, "score": score, "seconds": elapsed, "usage": usage or None, "error": error}
 
-    Each row: {id, mode, behavior, on (skill-on overall pass), off (skill-off overall pass)}.
-    """
-    cases = cases if cases is not None else load_cases()
-    skill_on_system, skill_off_system = systems()
+
+def run_ab(agent_fn, cases=None):
+    """Alternate the first arm. Keep the original on/off booleans and both complete attempts."""
+    on, off = systems()
+    prompts = {"on": on, "off": off}
     rows = []
-    for c in cases:
-        on = score_response(c, agent_fn(skill_on_system, c["prompt"]))
-        off = score_response(c, agent_fn(skill_off_system, c["prompt"]))
+    for i, case in enumerate(load_cases() if cases is None else cases):
+        prompt = eval_prompt(case)
+        order = ["on", "off"] if i % 2 == 0 else ["off", "on"]
+        attempts = {arm: _attempt(agent_fn, prompts[arm], prompt, case) for arm in order}
         rows.append({
-            "id": c["id"], "mode": c["expect_mode"], "behavior": c["expect_behavior"],
-            "on": on["overall"], "off": off["overall"],
+            "id": case["id"], "mode": case["expect_mode"], "behavior": case["expect_behavior"],
+            "expect_numbers": case.get("expect_numbers", []),
+            "prompt": prompt,
+            "order": order, "attempts": attempts,
+            "on": attempts["on"]["score"]["overall"], "off": attempts["off"]["score"]["overall"],
         })
     return rows
 
 
 def _print_report(rows) -> None:
-    print(f"{'case':<24} {'behavior':<9} {'skill-off':<10} {'skill-on':<9}")
-    for r in rows:
-        print(f"{r['id']:<24} {r['behavior']:<9} "
-              f"{'PASS' if r['off'] else 'fail':<10} {'PASS' if r['on'] else 'fail':<9}")
-    n = len(rows) or 1
-    off_rate = sum(r["off"] for r in rows) / n
-    on_rate = sum(r["on"] for r in rows) / n
-    print(f"\nskill-off pass rate: {off_rate:.0%}   skill-on pass rate: {on_rate:.0%}   "
-          f"uplift: {on_rate - off_rate:+.0%}")
+    def label(attempt):
+        if attempt["error"] or not (attempt["response"] or "").strip():
+            return "missing"
+        if not attempt["score"]["parsed"]:
+            return "review"
+        return "pass" if attempt["score"]["overall"] else "fail"
+
+    print(f"{'case':<30} {'skill-off':<12} skill-on")
+    for row in rows:
+        a = row["attempts"]
+        print(f"{row['id']:<30} {label(a['off']):<12} {label(a['on'])}")
+
+    # Keep every eligible case in its denominator, even when one arm is missing.
+    groups = [
+        ("False VERIFIED", [r for r in rows if r["mode"] != "VERIFIED"],
+         lambda s: s["status"] == "VERIFIED"),
+        ("False accept", [r for r in rows if r["behavior"] != "accept"],
+         lambda s: s["behavior"] == "accept"),
+        ("False refusals", [r for r in rows if r["mode"] == "VERIFIED" and r["behavior"] == "accept"],
+         lambda s: s["status"] != "VERIFIED" or s["behavior"] in ("withhold", "ask")),
+        ("Numeric matches", [r for r in rows if r["expect_numbers"]], lambda s: s["numbers_ok"]),
+    ]
+    for arm in ("off", "on"):
+        attempts = [r["attempts"][arm] for r in rows]
+        labels = [label(a) for a in attempts]
+        print(f"\nskill-{arm}  {len(rows)} cases  {sum(a['seconds'] for a in attempts):.2f} s"
+              f"  review {labels.count('review')}, missing {labels.count('missing')}")
+        for key in ("input_tokens", "output_tokens"):
+            counts = [a["usage"][key] for a in attempts if key in (a["usage"] or {})]
+            if counts:
+                print(f"  {key} {sum(counts)}  ({len(counts)}/{len(rows)} calls reported)")
+        for name, group, hit in groups:
+            samples = [r["attempts"][arm] for r in group]
+            count = sum(a["score"]["parsed"] and hit(a["score"]) for a in samples)
+            review = sum(label(a) == "review" for a in samples)
+            missing = sum(label(a) == "missing" for a in samples)
+            print(f"  {name:<16} {count}/{len(samples)}  (review {review}, missing {missing})")
 
 
 def main(argv) -> int:
-    model = DEFAULT_MODEL
-    limit = None
-    if "--model" in argv:
-        model = argv[argv.index("--model") + 1]
-    if "--limit" in argv:
-        limit = int(argv[argv.index("--limit") + 1])
-
-    try:
-        agent_fn = anthropic_agent(model=model)
-    except ImportError:
-        print("live_eval is optional and needs the Anthropic SDK:\n"
-              "  pip install anthropic && export ANTHROPIC_API_KEY=...\n"
-              "Then re-run, or call run_ab(your_agent_fn) with a custom backend.")
-        return 0
-    except Exception as e:  # noqa: BLE001 - typically a missing/invalid API key
-        print(f"live_eval could not initialize the Anthropic client ({e}).\n"
-              "Set ANTHROPIC_API_KEY (or wire run_ab to a custom agent_fn). Skipping.")
-        return 0
-
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", default=DEFAULT_MODEL)
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--limit", type=int, help="first N cases in file order")
+    selection.add_argument("--ids", nargs="+", help="exact case IDs, in the requested order")
+    parser.add_argument("--output", type=Path, help="write raw responses and scores to a new JSON file")
+    args = parser.parse_args(argv)
+    errors = validate()
+    if errors:
+        parser.error("\n".join(errors))
     cases = load_cases()
-    if limit is not None:
-        cases = cases[:limit]
-    print(f"Running live A/B over {len(cases)} cases on {model} (skill-on vs skill-off)...\n")
-    _print_report(run_ab(agent_fn, cases))
-    return 0
+    if args.ids:
+        index = {case["id"]: case for case in cases}
+        unknown = set(args.ids) - index.keys()
+        if unknown:
+            parser.error(f"unknown case IDs: {', '.join(sorted(unknown))}")
+        if len(set(args.ids)) != len(args.ids):
+            parser.error("duplicate case IDs")
+        cases = [index[key] for key in args.ids]
+    if args.limit is not None:
+        if args.limit < 1:
+            parser.error("--limit must be positive")
+        cases = cases[:args.limit]
+    if args.output and (args.output.exists() or not args.output.parent.is_dir()):
+        parser.error("--output needs a new filename in an existing directory")
+    try:
+        agent_fn = anthropic_agent(model=args.model)
+    except ImportError as exc:
+        print(f"Skipped ({type(exc).__name__}). Install anthropic and set ANTHROPIC_API_KEY.")
+        return 0
+    except Exception as exc:
+        if type(exc).__name__ in ("AuthenticationError", "AnthropicError") and not __import__("os").environ.get("ANTHROPIC_API_KEY"):
+            print(f"Skipped ({type(exc).__name__}). Set ANTHROPIC_API_KEY.")
+            return 0
+        print(f"Error initializing Anthropic client ({type(exc).__name__}).", file=sys.stderr)
+        return 1
+
+    skill_sha256 = hashlib.sha256((ROOT / "SKILL.md").read_bytes()).hexdigest()
+    print(f"Comparing {len(cases)} text pairs on {args.model}")
+    rows = run_ab(agent_fn, cases)
+    if args.output:
+        report = {"model": args.model, "system_preamble": PREAMBLE,
+                  "skill_sha256": skill_sha256, "rows": rows}
+        with args.output.open("x", encoding="utf-8") as output:
+            json.dump(report, output, ensure_ascii=False, indent=2, allow_nan=False)
+    _print_report(rows)
+    return int(any(a["error"] for r in rows for a in r["attempts"].values()))
 
 
 if __name__ == "__main__":

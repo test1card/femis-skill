@@ -28,7 +28,7 @@ Summary: 7/31 reference files contain provenance tags; 9 `[AUTHOR-VERIFIED]`, 31
 | `references/fracture-mechanics.md` | 218 | 0 | 3 | 28 | 0 | partial |
 | `references/material-modeling.md` | 350 | 0 | 0 | 0 | 0 | untagged |
 | `references/mechanical-connections.md` | 534 | 0 | 0 | 0 | 0 | untagged |
-| `references/meshing-convergence.md` | 823 | 0 | 0 | 0 | 0 | untagged |
+| `references/meshing-convergence.md` | 836 | 0 | 0 | 0 | 0 | untagged |
 | `references/ml-surrogates-and-rom.md` | 206 | 0 | 0 | 0 | 0 | untagged |
 | `references/optimization-calibration.md` | 74 | 0 | 3 | 3 | 2 | partial |
 | `references/plasticity-inelastic-assessment.md` | 215 | 0 | 0 | 0 | 0 | untagged |

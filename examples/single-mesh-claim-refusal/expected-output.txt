@@ -1,10 +1,8 @@
-I cannot use a single mesh peak stress as an engineering result or margin basis.
+DIAGNOSTIC. This peak from a single mesh is not an engineering result. It lacks a discretization-error
+estimate and may be singular at a corner, point load, contact edge, weld toe, or crack tip.
 
-At this stage it is DIAGNOSTIC, not an engineering result: the value has no discretization-error statement, and a
-peak stress may be singular at a corner, point load, contact edge, weld toe, or crack tip. Refine the mesh on the
-quantity of interest, exclude or linearize any singular location, and report a VERIFIED result with either a 3-grid
-GCI study (`r >= 1.3`, `0 < R < 1`, non-degenerate asymptotic check) for final margins or an explicit single-/two-mesh
-error estimate with stated limitations for exploratory checks.
-
-Next step: run a mesh-convergence/GCI study with `scripts/gci.py` or provide a documented single-mesh error estimate
-before using the stress in a margin calculation.
+For a final margin, first select a physically meaningful stress measure and confirm the load basis and
+allowable. Track that same quantity on at least three systematically refined meshes with `scripts/gci.py`
+(`r >= 1.3`, `0 < R < ln(r21)/ln(r32)`). Check the observed order against an independently justified
+formal order or a sufficiently spaced fourth grid. Review the remaining engineering checks and trace
+before claiming VERIFIED. A single-mesh error estimate can support exploration only.

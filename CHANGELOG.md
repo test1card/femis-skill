@@ -1,5 +1,33 @@
 # Changelog
 
+## [1.2.0] - 2026-12-22
+
+Pre-solve requirement alignment, independent read-only review pattern, scale-invariant GCI (`--abs-tol`, `--json`, fail-closed exit codes), and cleaner onboarding.
+
+- Align the requirement with the actual geometry/deck before launch, using a compact BC &
+  assumption table ordered by QoI impact for engineer sign-off. Tighten `VERIFIED` to the
+  stated quantity and purpose, restore default numerical balance/residual thresholds, and move
+  SHA-256 digests to the optional automated executor contract.
+- Add an independent read-only reviewer pattern (with an information barrier) before promoting
+  critical or non-trivial results to `VERIFIED`, with an honest fallback when subagents are
+  unavailable.
+- Harden `scripts/gci.py`:
+  - Output absolute discretization band `gci_fine_abs` in QoI units and add `--abs-tol TOL`
+    (scale-invariant across K vs °C, inclusive boundary roundoff-safe, and well-defined at `f1 = 0` or `f2 = 0`).
+  - Reject `Fs < 1.0`, cap `Fs < 1.25` at `WARN`, and record `Fs` in `--json` output.
+  - Keep GCI at `WARN` when a 4th grid is too close to the 3rd (`r43 < 1.3`) or when 3-grid
+    observed order lacks independent corroboration (`--formal-order` and `--grid4` may also be
+    combined: consistent formal order with weak 4th grid passes, disagreeing 4th grid yields `MARGINAL`).
+  - Treat tied fine pairs (`f1 == f2 != f3`) and `f1 == 0` without `--abs-tol` as structured
+    `INCONCLUSIVE` (exit 1), guard Richardson overflow, remove dead `ok_asym`, reject duplicate
+    CLI flags, and add strict RFC 8259 `--json` output.
+  - Enforce fail-closed exit codes: `0` for `PASS` only, `3` for `WARN`/`MARGINAL`, `1` for
+    `INCONCLUSIVE`, and `2` for `REJECT`/`FAIL`/invalid arguments.
+- Simplify the frozen offline eval scorer (`scripts/run_skill_evals.py`, `scripts/live_eval.py`)
+  to four neutral actions (`accept | withhold | ask | advise`) with unit/tolerance checks,
+  without leaking GCI threshold rules or expected values into the prompt.
+- Document a solver-free first run and project-local installation for Codex and Claude Code.
+
 ## [1.1.0] - 2026-12-08
 
 Streamlined governance model, hardened GCI verification math, and leaner router.

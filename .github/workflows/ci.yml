@@ -28,7 +28,12 @@ jobs:
 
       - name: Run each script self-test (__main__ path)
         run: |
+          python scripts/gci.py 1.0 100.1 2.0 100.4 4.0 101.6 --formal-order 2.0 --abs-tol 0.2 --json
+          set +e
           python scripts/gci.py 1.0 305.20 2.0 306.10 4.0 308.50
+          rc=$?
+          set -e
+          test "$rc" -eq 3
           python scripts/yplus.py
           python scripts/units_check.py
           python scripts/rainflow.py

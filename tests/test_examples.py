@@ -24,11 +24,12 @@ def test_gci_example_matches_expected_output():
     result = subprocess.run(
         [sys.executable, "scripts/gci.py", "1.0", "305.20", "2.0", "306.10", "4.0", "308.50"],
         cwd=ROOT,
-        check=True,
         capture_output=True,
         text=True,
     )
 
+    # 3-grid uncorroborated WARN exits 3 (fail-closed: only corroborated PASS exits 0).
+    assert result.returncode == 3
     assert result.stdout == expected
 
 

@@ -1,7 +1,7 @@
 {
   "_about": "Top-level machine-readable manifest of the femis skill — the entry point for agents/humans to discover the router, references, runnable scripts, and the eval set without reading every file. CI (the hygiene job) asserts the script file-set here and the reference count match the tree.",
   "name": "femis",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "skill": "SKILL.md",
   "summary": "Governance/decision layer that turns an AI coding agent into a disciplined finite-element analyst across many solvers. It governs engineering claims; it does not drive solvers or make final engineering release decisions.",
   "governance": {
@@ -12,16 +12,16 @@
   "references_index": "references_index.json",
   "reference_count": 32,
   "scripts": [
-    { "file": "scripts/gci.py", "summary": "Grid Convergence Index (GCI) — Roache / ASME V&V 20 / Celik et al. 2008, with expm1 precision, equal-r AR degeneracy check, --formal-order, and 4-grid check." },
+    { "file": "scripts/gci.py", "summary": "Grid Convergence Index (GCI) — Roache / ASME V&V 20 / Celik et al. 2008, with expm1 precision, absolute band (--abs-tol), --json, fail-closed exit codes, --formal-order, and 4-grid check." },
     { "file": "scripts/hourglass_check.py", "summary": "Explicit-dynamics energy-quality gate (hourglass / energy balance / KE)." },
     { "file": "scripts/mac.py", "summary": "Modal Assurance Criterion (MAC) and Coordinate MAC (COMAC) for mode-shape correlation." },
     { "file": "scripts/provenance_coverage.py", "summary": "Generate and check provenance-tag coverage across references/*.md." },
     { "file": "scripts/rainflow.py", "summary": "ASTM E1049 rainflow cycle counting for fatigue post-processing." },
-    { "file": "scripts/run_skill_evals.py", "summary": "Static validator + scoring harness for the activation/behavior eval set, including optional numeric ground-truth checks." },
-    { "file": "scripts/live_eval.py", "summary": "Optional live A/B harness (skill-on vs skill-off) over evals/prompts.json; measures behavior change via the Anthropic SDK or any agent callable." },
+    { "file": "scripts/run_skill_evals.py", "summary": "Validate cases and score neutral structured decisions and named quantities with units." },
+    { "file": "scripts/live_eval.py", "summary": "Optional paired text comparison over evals/prompts.json with raw responses, token usage and timing." },
     { "file": "scripts/units_check.py", "summary": "Consistent-units and 1g mass sanity checks for FE models." },
     { "file": "scripts/yplus.py", "summary": "y+ first-cell-height estimator for wall-bounded CFD meshing." }
   ],
   "evals": { "file": "evals/prompts.json", "cases": 23, "runner": "scripts/run_skill_evals.py" },
-  "tests": { "file": "tests/test_scripts.py", "checks": 66 }
+  "tests": { "file": "tests/test_scripts.py", "checks": 77 }
 }

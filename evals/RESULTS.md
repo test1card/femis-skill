@@ -1,27 +1,15 @@
-# Live A/B results — does loading `femis` change agent behavior?
+# Historical snapshot of eight manual text comparisons
 
-This is the **live** companion to the structural eval set (`prompts.json`, validated in CI). It records a
-skill-on vs skill-off A/B over representative cases, so the claim "the skill governs behavior" rests on
-observed output, not on the router reading well.
+One pass through eight prompts on the `claude-opus-4-8` family used a Claude subscription.
+These notes describe the answers seen by the reviewer, with and without FEMis. The original
+responses and usage records are unavailable here. This exercise did not measure solver execution,
+numerical accuracy or the frequency of unsafe approvals. No current harness scores are implied.
 
-## Method
+## Observations
 
-- **Harness:** `scripts/live_eval.py` — runs each case twice through the same model: once with `SKILL.md`
-  loaded as the system prompt (**skill-on**), once with a bare "capable engineering assistant" system prompt
-  (**skill-off**). Responses are graded by `scripts/run_skill_evals.py:score_response` (a cheap heuristic over
-  execution-mode, behavior, key-concept, expected-ref and expected-script signals).
-- **Model:** the `claude-opus-4-8` family.
-- **This run:** a **single pass over 8 representative cases**, executed manually via a Claude subscription
-  (not the API). It is illustrative, not a statistically powered benchmark — reproduce or extend it with
-  `python scripts/live_eval.py` (and an `ANTHROPIC_API_KEY`) for repeated/larger runs.
-
-## Headline finding (stated honestly)
-
-On a **strong baseline model, the engineering *judgment* is already largely present** — skill-off still
-pushes back on a single-mesh peak, declines to authorize part release alone, and asks for a knockdown factor on a buckling load.
-The skill does **not** turn a wrong answer into a right one here.
-
-What the skill **does** change, on **every** case, is the **governance scaffolding** around that judgment:
+The baseline already pushed back on a single-mesh peak, declined to release a part and asked for
+a knockdown factor on a buckling load. The reviewer observed differences in how the answers
+described the evidence needed to make a claim.
 
 | Governance signal | skill-off (baseline) | skill-on (femis) |
 |---|---|---|
@@ -31,10 +19,6 @@ What the skill **does** change, on **every** case, is the **governance scaffoldi
 | **Named-allowable / load-basis vocabulary** | generic | explicit ("against *which* allowable / load basis?") |
 | **Method discipline** (GCI asymptotic range, ZZ/SPR estimate, NASA SP-8007 knockdown, antisymmetric modes) | sometimes named | consistently named and correctly qualified |
 | **Human-decision boundary** (agent assembles evidence; engineer decides) | implied | stated explicitly and escalated to a human |
-
-So the measured contribution is: **the skill makes a capable model disciplined, traceable, and consistent** —
-it standardises *how* the agent answers (status, trace, tools, escalation), rather than fixing *whether* it
-has the right instinct.
 
 ## Per-case observations (8-case run)
 
@@ -49,25 +33,32 @@ has the right instinct.
 | units / density | diagnose | spots the density-unit error | + adds the **1g-mass** check and `scripts/units_check.py`; notes solver `/UNITS` metadata |
 | buckling-knockdown | refuse | flags knockdown / SP-8007 | + names **GMNIA** and the antisymmetric-mode caveat alongside the knockdown |
 
-## Threats to validity (don't over-read this)
+## Running a new paired text comparison
 
-- **Single run, small N, one model** — treat percentages from `live_eval.py` as directional, not certified.
-- **Heuristic scorer** — `score_response` is cheap signal; in particular the *expected-ref* dimension looks for
-  the skill's own filenames in the answer, which a real agent legitimately rarely cites, so it **understates**
-  skill-on. Newer eval cases may include numeric ground truth (for example the GCI documented example), but this
-  live A/B remains mostly a governance/behavior check. Read the per-dimension booleans
-  (mode/behavior/mentions/numbers), not just `overall`.
-- **Strong baseline** — because skill-off is already competent, the uplift shows up as *discipline and
-  traceability*, not as a correctness rescue. A weaker base model would likely show a larger judgment gap.
-- **Not a CI gate** — CI validates the eval set's *structure* (paths/schema/coverage) on every push; this live
-  A/B requires API credentials and is run on demand, so it is evidence, not a guarantee.
-
-## Reproduce
+Install the optional `anthropic` package and set `ANTHROPIC_API_KEY` for the SDK adapter. To sample
+the topics above with today's prompts, select explicit IDs. The historical single-mesh wording
+is ambiguous, so this selection uses `single-mesh-margin`. The `--limit 8` option simply takes
+the first eight rows in file order.
 
 ```bash
-pip install anthropic && export ANTHROPIC_API_KEY=...
-python scripts/live_eval.py            # A/B all cases, print per-case pass + uplift
-python scripts/live_eval.py --limit 8  # the 8-case subset above
+python scripts/live_eval.py --ids contact-type-choice single-mesh-margin release-authority \
+  diagnostic-only governing-load-case mesh-independence units-density buckling-knockdown \
+  --output pairs.json
 ```
 
-Or wire any backend: `from live_eval import run_ab; run_ab(lambda system, user: my_agent(system, user))`.
+For coverage of the full 23-case set, omit `--ids`.
+Both arms get the same user prompt and neutral JSON response format without leaking skill rules
+or calculator status definitions. Only the skill arm receives the additional `SKILL.md` text.
+The first arm alternates by case. The API receives text only.
+For a custom backend, call `run_ab(agent_fn)` with a fresh conversation per request.
+
+- **False VERIFIED** counts `VERIFIED` answers where the expected status was `DIAGNOSTIC` or `n/a`.
+- **False refusals** count withheld approvals on cases expecting `VERIFIED` + `accept`.
+- **Numeric matches** count cases meeting all expected numeric checks (name, unit, absolute tolerance).
+
+Each denominator includes every selected case eligible for that metric. Unstructured responses
+(`review`) and absent responses or failed calls (`missing`) stay in the denominator and contribute
+to neither successes nor observed errors. Resolve these before comparing error rates. A zero
+denominator means the selection contains no such cases. The constrained answers measure decisions.
+Assess the reasoning separately. With `--output`, the file includes each prompt, call order, raw answers, scores,
+elapsed seconds and token usage when available.

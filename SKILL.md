@@ -8,7 +8,7 @@ description: >-
   LS-DYNA, COMSOL, OpenFOAM, Simcenter, Thermal Desktop and related solvers.
 license: Apache-2.0
 metadata:
-  version: "1.1.0"
+  version: "1.2.0"
 ---
 
 # FEM / CAE — structural · thermal · CFD · multiphysics
@@ -22,18 +22,30 @@ metadata:
 
 | Status | Meaning | Mandatory bar | Never |
 |---|---|---|---|
-| **DIAGNOSTIC** | Setup, mesh, connectivity, or root-cause check | Solve runs or isolates one failure mode; result file readable | Quote numbers as design/physics conclusions |
-| **VERIFIED** | Engineering result usable for decisions | All **5 hard rules** below pass + minimal trace attached | Report a singular peak, unconverged solve, or unverified surrogate prediction |
+| **DIAGNOSTIC** | Setup check, conflict or incomplete evidence | State the open issue and next check | Use the number for a design decision |
+| **VERIFIED** | Evidence for the stated quantity and purpose | All **5 rules** below pass for the applicable physics + minimal trace | Extend to other loads, locations, validation or release |
 
-A **DIAGNOSTIC** output is never an engineering result — label it clearly and stop before making design claims.
+**Before solving**, align the requirement with the actual geometry/deck before meshing or launch.
+For a new model, lay out a compact **BC & assumption table** (`BC / assumption ↔ spec source ↔ open question`,
+ordered by QoI impact — no arbitrary cap on questions) and get the engineer's sign-off on missing choices
+instead of guessing. Check the requested location and decisive face, axis, sign, units, or material
+orientation against an independent source; if they conflict, show both and stop before launch. Apply the
+same check to existing results.
 
 ## 5 hard engineering rules (every VERIFIED result must satisfy all five)
 
-1. **Units & density verified** — consistent unit system checked via 1g mass check or hand-calc frequency (`scripts/units_check.py`). Density is the silent corruptor (passes statics, wrecks dynamics/explicit/transient-thermal); MAPDL `/UNITS` is metadata only.
-2. **Balance closed; convergence read from residual history** — Σreactions = Σapplied (< ~0.1–1%, `FSUM`/`PRRSOL`/`SPCFORCES`), heat/mass/CFD imbalances < ~1%, integrated QoIs plateaued. **Never equate exit code 0 with convergence.**
-3. **QoI is not on a singularity** — sharp re-entrant corners, point loads/constraints, weld toes, and crack tips diverge under refinement. If peak rises monotonically with refinement, read 1–2 elements away (St. Venant), add the real fillet, or linearize along an SCL (ASME).
-4. **Discretization error (mesh + Δt) quantified and stated** — for final/critical conclusions, run **≥3 systematically refined grids (`r ≥ 1.3`, `0 < R < R_crit = ln(r₂₁)/ln(r₃₂)`, non-degenerate asymptotic check via `scripts/gci.py`)**; for exploratory checks, state an explicit single-/two-mesh estimate (ZZ/SPR or last-refinement Δ) with its limitation. A bare single-mesh number is never a VERIFIED result.
-5. **Never silently invent physical assumptions; reject edge-pinned calibration** — contact type (bonded vs frictional), load case/basis, defeaturing scope, and allowable/design code require explicit **human engineering judgment**. `calibration ≠ validation` (validate on held-out data); reject calibration knobs pinned at corridor edges; re-solve ML/surrogate optima on full physics before claiming VERIFIED.
+1. **Check units.** Where density matters, cross-check 1g mass or hand-calc frequency independently (`scripts/units_check.py`: `gravity_mass_check` / `check_density`). MAPDL `/UNITS` is metadata only.
+2. **Close the relevant balance** (in one global frame: `ΣF_applied + ΣR ≈ 0` and moment balance `ΣM_applied + ΣM_R ≈ 0` about a common point, within ~0.1–1% of the load scale or a justified absolute tolerance when net applied load is zero, via `FSUM`/`PRRSOL`/`SPCFORCES`; heat/mass/CFD imbalances < ~1% by default unless the project sets tighter bounds) and inspect convergence evidence (residual history for iterative solves, equilibrium/algebraic residual for direct solves). **Exit code 0 alone proves neither.**
+3. **Track the same quantity of interest (QoI)** at a **fixed physical coordinate, fixed physical offset (St. Venant), fixed region, or ASME SCL** across all grids — never "N elements away", which moves the sample point as the mesh refines. Exclude singular peaks (re-entrant corners, point loads/constraints, weld toes, crack tips): if refinement fails to plateau (monotonic rise alone does not prove a singularity), sample at a fixed physical offset, add the real fillet, or linearize along an SCL; after changing the QoI definition, re-extract across all grids.
+4. **State discretization uncertainty beside each reported QoI**, with units and the relevant tolerance. For final/critical use require the GCI checks below for mesh and, where applicable, time step. For exploration label a ZZ/SPR estimate or last-refinement change and its limits.
+5. **Check the physical basis.** Use an independent prediction of sign, scale, spatial trend or benchmark where applicable. Humans own load basis, idealization, contact type and allowables. Reject edge-pinned calibration, validate on held-out data and re-solve surrogate optima on full physics.
+
+## Independent read-only reviewer (before VERIFIED on critical/non-trivial runs)
+
+- **When:** before promoting a non-trivial or decision-critical result to **VERIFIED** (not on routine `DIAGNOSTIC` iterations).
+- **Information barrier:** launch a fresh **read-only** subagent/thread that sees **only** the requirement / agreed BC table, actual input deck(s), raw solver logs/results, and deterministic gate outputs — **not** the executor's chat history or rationale.
+- **Role:** try to refute `VERIFIED` (requirement↔deck mismatch, units, balance, singularity, GCI/tolerance). Cannot edit files; returns concrete blockers to the executor. **Any unresolved reviewer blocker keeps the affected claim `DIAGNOSTIC`.**
+- **Fallback (no subagent support):** do **not** role-play "reviewer" in the same context; rely on deterministic scripts (`python scripts/gci.py --json`, `scripts/units_check.py`, `scripts/hourglass_check.py`) and explicitly note that independent review was not performed.
 
 ## Fail-closed solver MCP / executor contract
 
@@ -43,9 +55,13 @@ When pairing `femis` with a solver driver or MCP server, enforce a fail-closed b
 - **Strict path-jail** — all decks, meshes, and result files live inside an isolated run directory; reject `..` traversal and symlinks escaping the workspace.
 - **Deck / APDL command denylist** — reject shell-escape and arbitrary host-I/O commands (e.g. MAPDL `/SYS`, `/SYP`, `/EXEC`, `/DELETE`, `/OUTPUT` outside workspace) before solver launch.
 - **Real result parsing** — extract QoIs, reactions, energy balances, and residual histories directly from `.rth`/`.rst`/`.op2`/`.odb`/`.out` rather than trusting exit code 0 or log summaries.
-- **Deterministic validator emits `PASS`/`FAIL`** — stdlib/script gates (`scripts/gci.py`, `scripts/units_check.py`, `scripts/hourglass_check.py`, balance/connectivity checks) emit hard `PASS`/`FAIL` verdicts instead of LLM self-approval.
+- **Automated file integrity (optional for batch/MCP runners)** — record SHA-256 of generated decks and key result artifacts in `run_manifest.json` when an automated runner manages files across runs.
+- **Read each validator's actual verdict** (`python scripts/gci.py --json`, `units_check.gravity_mass_check`, `hourglass_check.energy_quality`). A GCI `PASS` (exit 0) covers discretization only; `WARN`/`MARGINAL` exit 3, `INCONCLUSIVE` exits 1, `REJECT`/`FAIL` exit 2.
 
-**Minimal trace (required for VERIFIED, no multi-file paperwork):** record solver name + verified version (from detected install `-help`/banner), launch command, SHA-256 of input deck and result file, status (`DIAGNOSTIC`/`VERIFIED`), and QoI ± error band (a 4-line header or compact `run_manifest.json` per `scripts/run_manifest_template.json`). Never dump raw solver logs into context.
+**Minimal trace for VERIFIED:** record the requirement↔deck mapping, solver/version from banner,
+command or model ID, status, and QoI ± uncertainty band with units and tolerance. Missing evidence
+keeps the affected claim **DIAGNOSTIC**. Use a short header or `scripts/run_manifest_template.json`.
+Keep raw logs out of context.
 
 ## Headless-vs-human boundary (detail: `references/agent-automation-boundary.md`)
 
@@ -62,7 +78,7 @@ When pairing `femis` with a solver driver or MCP server, enforce a fail-closed b
 
 ## Step 0 — Environment discovery & version-aligned commands
 
-Never assume paths, versions, or flags. Detect the installed solver, license env (`$ANSYSLMD_LICENSE_FILE` / `$LM_LICENSE_FILE`), and **physical** core count first:
+For solver runs, detect the installation, any required license and physical core count first:
 - **Linux:** `which ansysNNN nastran abaqus simpleFoam fluent`; `nproc` (check physical cores via `lscpu`).
 - **Windows (PowerShell):** search `C:\Program Files\ANSYS Inc`, `C:\Program Files\Siemens`, `C:\Program Files` for `ANSYS*.exe`, `nastran.exe`, `abq*.bat`; physical cores via `(Get-CimInstance Win32_Processor | Measure-Object NumberOfCores -Sum).Sum`.
 - **Version-aligned commands:** confirm every solver flag/API against the detected release's `-help`/docs before relying on it for a VERIFIED run.
@@ -85,12 +101,11 @@ Never assume paths, versions, or flags. Detect the installed solver, license env
 
 ### Mesh & time-step independence — GCI (`scripts/gci.py`, `references/vv-uq.md`)
 
-- **≥3 systematically refined grids**, `r = h_coarse / h_fine ≥ 1.3`, tracking one scalar QoI `f` (`f₁` finest).
-- Gate first on **Roache / Celik convergence ratio `R = (f₂ − f₁)/(f₃ − f₂)`** with general threshold **`R_crit = ln(r₂₁)/ln(r₃₂)`** (`1.0` when `r₂₁ = r₃₂`): `0 < R < R_crit` converging; **reject** `R ≤ 0` (oscillatory) and `R ≥ R_crit` (diverging or zero-order — a small GCI on diverging data is meaningless).
-- Observed order `p`: Celik (2008) iterative solve for unequal ratios (reduces to `ln|(f₃−f₂)/(f₂−f₁)| / ln(r)` for equal `r`). Compute `r^p − 1` via `expm1(p * ln(r))` to avoid cancellation as `r → 1`.
-- Richardson extrapolate: `f_exact ≈ f₁ + (f₁ − f₂) / expm1(p·ln r₂₁)`. `GCI_fine = Fs·|ε₂₁| / expm1(p·ln r₂₁)`, `Fs = 1.25` (≥3 grids) / `3.0` (2 grids). Accept when fine-pair change < ~1–2% and `GCI_fine ≤ ~1–3%`.
-- **Asymptotic-ratio degeneracy (critical):** when `r₂₁ ≈ r₃₂` — and whenever `p` is solved from the same 3 grids — `GCI₂₃ / (r^p · GCI₁₂)` algebraically reduces to `|f₁ / f₂|` and does **NOT** prove asymptotic-range convergence! Verify asymptotic behavior by comparing `p_obs` against the scheme's formal order (`scripts/gci.py ... --formal-order P`, checking `|p_obs − p_formal| / p_formal`) and/or adding a 4th grid (`--grid4 h4 f4`, confirming `p₁₂₃ ≈ p₂₃₄`).
-- **Single-mesh complement:** ZZ/SPR recovery is asymptotically exact (`θ → 1`, an *estimate*, not a guaranteed bound); `p`-refinement is exponential on smooth fields, graded `hp` recovers exponential rates at isolated singularities; DWR targets a single QoI directly.
+- Use ≥3 systematically refined grids with the same QoI, finest first. Require each ratio `r = h_coarse / h_fine ≥ 1.3` for corroboration.
+- For a monotone power-law fit require `0 < R = (f₂ − f₁)/(f₃ − f₂) < R_crit = ln(r₂₁)/ln(r₃₂)`. Only equal ratios give a cutoff of 1. Zero signal leaves the order undefined.
+- Run `python scripts/gci.py h1 f1 h2 f2 h3 f3 [--formal-order P] [--grid4 h4 f4] [--abs-tol TOL] [--json]`. The fitted three-grid asymptotic ratio reduces to `|f₁/f₂|`; supply an independently justified `--formal-order P` (record the justification in the trace) and/or `--grid4 h4 f4` (`r₄₃ ≥ 1.3`) and check order agreement.
+- Require `PASS` (exit 0; `WARN`/`MARGINAL` exit 3, `INCONCLUSIVE` exits 1, `REJECT`/`FAIL` exit 2). Use `--abs-tol` in QoI units for temperature scales (K vs °C) and zero/near-zero QoIs where relative `%` is misleading or undefined.
+- See `references/meshing-convergence.md` §5 for Richardson, safety factors, unequal ratios and single-mesh estimators.
 
 ### Solver, connections & thermal/cryo pitfalls
 
@@ -103,16 +118,16 @@ Never assume paths, versions, or flags. Detect the installed solver, license env
   - **Steep `cp(T)` / phase change:** use enthalpy + **`THOPT,FULL`** (not Quasi) nonlinear thermal formulation.
   - **Transient Δt lower oscillation limit:** beside the `Fo = αΔt/L²` accuracy bound, too-small `Δt` on a coarse mesh triggers spatial oscillation in Crank–Nicolson/θ-schemes → **refine the mesh, do not shrink Δt** (backward-Euler default).
 
-### Mandatory sanity gates
+### Sanity checks by physics (apply relevant rows)
 
 | Gate | Pass criterion |
 |---|---|
-| **Equilibrium** | Σreactions = Σapplied per axis within ~0.1–1% (`FSUM`/`PRRSOL`/`SPCFORCES`) |
+| **Equilibrium** | `ΣF_applied + ΣR ≈ 0` and `ΣM ≈ 0` per axis in one frame within ~0.1–1% of load scale (or abs tol if net load ≈ 0) (`FSUM`/`PRRSOL`/`SPCFORCES`) |
 | **1g mass check** | 1g reaction = Σ(ρ·V)·g within ~1% (`scripts/units_check.py`) |
 | **Free-free modal** | Dimensionality-correct RBM count ≈ 0 Hz (< ~1e-4 Hz; 6 for 3D solid) |
 | **3-2-1 + uniform ΔT** | Single-material free expansion → thermal stress ≈ 0 (over-constraint detector) |
 | **Thermal/flow connectivity** | All QoI bodies in one conducting component reaching a BC (stuck at initial T = isolated) |
-| **Convergence** | Residual history down ≥3–4 orders, nonlinear force/disp tol met, CFD imbalances < 1% + integral plateau |
+| **Convergence** | Iterative solves: residuals down ≥3–4 orders (default unless project sets tighter) and corrections met; direct solves: equilibrium/algebraic residual checked; CFD imbalance < 1% + integral plateau |
 | **Singularity check** | QoI plateaus under refinement; singular peaks excluded or ASME-linearized |
 | **Benchmark / hand-calc** | Within a few % of Roark / Timoshenko / NAFEMS where applicable |
 | **Visual field check** | Render deformed/contour/streamlines — smooth where expected, no checkerboard or BC hot-spots |
@@ -165,5 +180,5 @@ Never assume paths, versions, or flags. Detect the installed solver, license env
 | Negative/zero pivot | RBM / lost contact / bad props | `CNCHECK`; check constraints | Constrain DOF; seat/stabilize contact; fix props |
 | Contact chatter (flips every iter) | Penalty too stiff / no damping | Watch contact-status history | Lower `FKN`, add stabilization damping, tune pinball |
 | Negative volume (explicit) | Severe element distortion | Inspect deformation at fail step | Add erosion, refine, cut mass-scaling, hourglass ctrl |
-| GCI `p` far from formal order / `R∉(0,1)` | Coarse/noisy grids or singularity | Run `--formal-order` or `--grid4` | Refine systematically (`r≥1.3`); pick non-singular QoI |
+| GCI `p` far from formal order / `R∉(0,R_crit)` | Coarse/noisy grids or singularity | Check grid ratios and QoI | Refine systematically (`r≥1.3`), investigate singularities |
 | Radiation won't converge | Enclosure row-sum ≠ 1 / large step | Check enclosure closure & ε | Close enclosure; over-relax; cut load step |

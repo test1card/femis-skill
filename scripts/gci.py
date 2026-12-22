@@ -7,28 +7,33 @@ time steps) tracking ONE scalar QoI. Use it as the mesh/time-step convergence
 gate before reporting a final QoI: accept ONLY when refinement is monotonically
 CONVERGING (Roache convergence ratio 0 < R < R_crit = ln(r21)/ln(r32)), observed
 order p is sane (p > 0, corroborated against --formal-order or --grid4),
-refinement ratios satisfy r >= 1.3, and the fine-grid GCI is small (~1-3%).
+refinement ratios satisfy r >= 1.3, and the fine-grid GCI is within tolerance
+(either --abs-tol in QoI units or the default relative band <=3% / fine change <=2%).
 
 ASYMPTOTIC RATIO DEGENERACY WARNING:
-  When p is solved from the same 3 grids (especially for equal refinement ratios
-  r21 == r32, and in general for the exact 3-grid Celik observed order on
-  monotone data), GCI_23 / (r21^p * GCI_12) algebraically reduces to |f1 / f2|.
+  When p is solved from the same 3 grids (for equal or unequal refinement ratios
+  on monotone data), GCI_23 / (r21^p * GCI_12) algebraically reduces to |f1 / f2|.
   That ratio near 1.0 therefore does NOT prove asymptotic-range convergence!
   Without --formal-order or --grid4 corroboration, the verdict is capped at WARN
   (never PASS). To confirm asymptotic-range behavior genuinely, pass
   --formal-order P (comparing observed p against formal order and evaluating AR
   at p_formal) and/or supply a 4th grid (--grid4 h4 f4) to verify p_123 ~= p_234.
+  If h4/h3 < 1.3, agreement alone cannot corroborate p. Disagreement still
+  warrants investigation, even when the formal order matches.
 
 REJECTED / INCONCLUSIVE, never PASSED:
-  * f1 == f2 == f3 -> INCONCLUSIVE (zero signal; p and GCI are undefined).
-  * R <= 0         -> REJECT: oscillatory (QoI swings either side of the limit).
-  * R >= R_crit    -> REJECT: DIVERGING or zero-order (no positive p exists).
+  * f1 == f2 == f3  -> INCONCLUSIVE (zero signal; p and GCI are undefined).
+  * f1 == f2 != f3  -> INCONCLUSIVE (fine pair tied; check output precision/spacing).
+  * f1 == 0 w/o tol -> INCONCLUSIVE (relative GCI undefined; supply --abs-tol).
+  * R <= 0          -> REJECT: oscillatory (QoI swings either side of the limit).
+  * R >= R_crit     -> REJECT: DIVERGING or zero-order (no positive p exists).
 A negative/non-finite/garbage uncertainty is never a PASS.
 
-Exit codes:
-  0 : PASS, WARN, or MARGINAL
-  1 : INCONCLUSIVE (e.g., zero signal f1 == f2 == f3)
+Exit codes (fail-closed):
+  0 : PASS (corroborated and within tolerance)
+  1 : INCONCLUSIVE (zero signal, tied fine pair, or f1 == 0 without --abs-tol)
   2 : REJECT, FAIL, or invalid input arguments
+  3 : WARN or MARGINAL (converging or small band, but uncorroborated or weak spacing)
 
 Handles UNEQUAL refinement ratios via exact monotonic bracketed root-finding for
 the Celik (2008) equation (reduces exactly to ln|e32/e21|/ln(r) when r21 == r32)
@@ -36,7 +41,7 @@ and uses math.expm1(p * math.log1p((h_coarse - h_fine) / h_fine)) to avoid
 catastrophic cancellation as r -> 1.
 
 Stdlib only. Usage:
-    python gci.py h1 f1 h2 f2 h3 f3 [--formal-order P] [--fs FS] [--grid4 h4 f4]
+    python gci.py h1 f1 h2 f2 h3 f3 [--formal-order P] [--fs FS] [--grid4 h4 f4] [--abs-tol TOL] [--json]
 where (h1,f1) is the FINEST grid. h = representative cell size (or time step);
 f = the QoI on that grid. h1 < h2 < h3 (< h4) (need not be a constant ratio).
 
@@ -45,32 +50,52 @@ Example (peak temperature, K), r ~ 2 refinement:
 """
 from __future__ import annotations
 
+import json
 import sys
+from decimal import Decimal, InvalidOperation
 from math import copysign, exp, expm1, isfinite, log, log1p
 
 MIN_RECOMMENDED_RATIO = 1.3
 EQUAL_RATIO_REL_TOL = 0.05
 FORMAL_ORDER_REL_TOL = 0.25
 FOUR_GRID_ORDER_REL_TOL = 0.25
-ZERO_SIGNAL_EPS = 1e-12
+STANDARD_FS = 1.25
+BOUNDARY_REL_TOL = 1e-12
 
 EXIT_CODES = {
     "PASS": 0,
-    "WARN": 0,
-    "MARGINAL": 0,
     "INCONCLUSIVE": 1,
     "FAIL": 2,
     "REJECT": 2,
+    "WARN": 3,
+    "MARGINAL": 3,
 }
 
 
-def _validate_finite(name: str, value: float) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+def _validate_finite(name: str, value) -> tuple[float, Decimal]:
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
         raise ValueError(f"{name} must be a finite real number.")
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise ValueError(f"{name} must be finite (got {value!r}).")
+        val = float(value)
+        if not isfinite(val):
+            raise ValueError(f"{name} must be finite (got {value!r}).")
+        return val, value
     val = float(value)
     if not isfinite(val):
         raise ValueError(f"{name} must be finite (got {value!r}).")
-    return val
+    return val, Decimal(str(value))
+
+
+def _parse_decimal_arg(tok: str) -> Decimal:
+    try:
+        dec = Decimal(tok)
+    except InvalidOperation as exc:
+        raise ValueError(f"Invalid numeric argument: {tok!r}") from exc
+    if not dec.is_finite() or not isfinite(float(dec)):
+        raise ValueError(f"Numeric argument must be finite: {tok!r}")
+    return dec
 
 
 def _log_expm1(x: float) -> float:
@@ -138,66 +163,79 @@ def _solve_order(r21, r32, e21, e32, tol=1e-14, itmax=120, lnr21=None, lnr32=Non
     return 0.5 * (lo + hi), s, True
 
 
-def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None):
+def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None, abs_tol=None):
     """Return a dict with the Roache convergence ratio R, R_crit = ln(r21)/ln(r32),
-    observed order p, Richardson extrapolate, the two GCIs, asymptotic-range ratio,
-    degeneracy and refinement-ratio diagnostics, optional formal-order / 4-grid checks,
-    machine-readable status, and validity flags. Grids ordered fine->coarse.
+    observed order p, Richardson extrapolate, absolute and relative GCIs,
+    asymptotic-range ratio, degeneracy and refinement-ratio diagnostics, optional
+    formal-order / 4-grid / absolute-tolerance checks, machine-readable status,
+    and validity flags. Grids ordered fine->coarse.
 
     Key flags the verdict honours:
       convergence_ratio_R         : e21/e32. 0<R<R_crit converging; R<=0 oscillatory; R>=R_crit diverging.
       r_crit                      : ln(r21)/ln(r32), exact monotonic convergence upper bound on R.
       converging                  : 0 < R < r_crit.
       order_converged             : the p solver converged.
+      gci_fine_abs                : fine-grid GCI band in QoI units (scale-invariant, valid at f1=0).
+      gci_coarse_abs              : coarse-grid GCI band in QoI units.
+      abs_tol                     : optional tolerance in QoI units; when set, gates on gci_fine_abs <= abs_tol.
       equal_refinement_ratio      : |r21 - r32| / max(r21, r32) <= 0.05.
       asymptotic_ratio_degenerate : True when 3-grid AR algebraically collapses to |f1/f2|.
       small_refinement_ratio      : True when r21 < 1.3 or r32 < 1.3.
+      zero_reference              : f1 or f2 is zero, so a relative GCI is undefined for that pair.
+      four_grid                   : optional order comparison. 'consistent' reports
+                                    agreement, 'corroborates' also requires adequate spacing.
       warnings                    : list of diagnostic warning strings.
-      valid                       : converging AND p>0 AND GCIs finite & positive.
+      valid                       : converging AND p>0 AND finite positive gci_fine_abs.
       status                      : PASS | WARN | MARGINAL | INCONCLUSIVE | FAIL | REJECT.
     """
-    h1 = _validate_finite("h1", h1)
-    f1 = _validate_finite("f1", f1)
-    h2 = _validate_finite("h2", h2)
-    f2 = _validate_finite("f2", f2)
-    h3 = _validate_finite("h3", h3)
-    f3 = _validate_finite("f3", f3)
-    Fs = _validate_finite("Fs", Fs)
-    if Fs <= 0.0:
-        raise ValueError("Safety factor Fs must be positive.")
+    h1, dh1 = _validate_finite("h1", h1)
+    f1, df1 = _validate_finite("f1", f1)
+    h2, dh2 = _validate_finite("h2", h2)
+    f2, df2 = _validate_finite("f2", f2)
+    h3, dh3 = _validate_finite("h3", h3)
+    f3, df3 = _validate_finite("f3", f3)
+    Fs, _ = _validate_finite("Fs", Fs)
+    if Fs < 1.0:
+        raise ValueError("Safety factor Fs must be >= 1.0 (Roache standard: 1.25 for >=3 grids, 3.0 for 2 grids).")
     if formal_order is not None:
-        formal_order = _validate_finite("formal_order", formal_order)
+        formal_order, _ = _validate_finite("formal_order", formal_order)
         if formal_order <= 0.0:
             raise ValueError("formal_order must be positive.")
+    if abs_tol is not None:
+        abs_tol, _ = _validate_finite("abs_tol", abs_tol)
+        if abs_tol <= 0.0:
+            raise ValueError("abs_tol must be positive.")
     if (h4 is None) != (f4 is None):
         raise ValueError("Both h4 and f4 must be supplied together for a 4-grid check.")
+    dh4 = df4 = None
     if h4 is not None:
-        h4 = _validate_finite("h4", h4)
-        f4 = _validate_finite("f4", f4)
+        h4, dh4 = _validate_finite("h4", h4)
+        f4, df4 = _validate_finite("f4", f4)
 
-    if not (h1 > 0.0 and h2 > 0.0 and h3 > 0.0):
+    if not (dh1 > 0 and dh2 > 0 and dh3 > 0):
         raise ValueError("Grid representative spacings must be positive (h > 0).")
-    if not (h1 < h2 < h3):
+    if not (dh1 < dh2 < dh3):
         raise ValueError("Need h1 < h2 < h3 (finest first).")
-    if h4 is not None and not (h3 < h4):
+    if dh4 is not None and not (dh3 < dh4):
         raise ValueError("Need h3 < h4 (grids ordered finest to coarsest).")
 
-    r21 = h2 / h1
-    r32 = h3 / h2
-    lnr21 = log1p((h2 - h1) / h1)
-    lnr32 = log1p((h3 - h2) / h2)
+    r21 = float(dh2 / dh1)
+    r32 = float(dh3 / dh2)
+    lnr21 = log1p(float((dh2 - dh1) / dh1))
+    lnr32 = log1p(float((dh3 - dh2) / dh2))
     r_crit = lnr21 / lnr32
-    e21 = f2 - f1
-    e32 = f3 - f2
+    de21 = df2 - df1
+    de32 = df3 - df2
+    e21 = float(de21)
+    e32 = float(de32)
+    zero_reference = df1 == 0 or df2 == 0
 
     equal_refinement_ratio = abs(r21 - r32) / max(r21, r32) <= EQUAL_RATIO_REL_TOL
-    small_refinement_ratio = (r21 < MIN_RECOMMENDED_RATIO) or (r32 < MIN_RECOMMENDED_RATIO)
+    min_ratio_cut = MIN_RECOMMENDED_RATIO * (1.0 - BOUNDARY_REL_TOL)
+    small_refinement_ratio = (r21 < min_ratio_cut) or (r32 < min_ratio_cut)
 
-    # Scale-aware zero signal check: unit-invariant so small-unit QoIs (e.g. 1e-12 m)
-    # retain genuine refinement signals while exact/roundoff ties return INCONCLUSIVE.
-    scale = max(abs(f1), abs(f2), abs(f3))
-    zero_tol = ZERO_SIGNAL_EPS * scale
-    if abs(e21) <= zero_tol and abs(e32) <= zero_tol:
+    # Exact Decimal differences keep signal detection invariant to arbitrary offsets (e.g. K vs C).
+    if de21 == 0 and de32 == 0:
         res_zero = {
             "regime": "zero_signal",
             "convergence_ratio_R": float("nan"),
@@ -206,8 +244,12 @@ def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None):
             "observed_order_p": float("nan"),
             "order_converged": False,
             "richardson_f_exact": float("nan"),
+            "gci_fine_abs": float("nan"),
+            "gci_coarse_abs": float("nan"),
             "gci_fine_pct": float("nan"),
             "gci_coarse_pct": float("nan"),
+            "Fs": Fs,
+            "abs_tol": abs_tol,
             "asymptotic_ratio": float("nan"),
             "asymptotic_ratio_degenerate": True,
             "equal_refinement_ratio": equal_refinement_ratio,
@@ -223,15 +265,55 @@ def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None):
             ],
             "monotonic": False,
             "valid": False,
-            "qoi_change_21_pct": 0.0,
+            "qoi_change_21_abs": abs(e21),
+            "qoi_change_21_pct": 100.0 * abs(e21 / f1) if f1 else float("nan"),
             "r21": r21,
             "r32": r32,
+            "zero_reference": zero_reference,
+            "f1_zero": f1 == 0.0,
         }
         res_zero["status"] = _status_from_verdict(_verdict(res_zero))
         return res_zero
 
-    if e21 == 0.0:
-        raise ValueError("f1 == f2: QoI already mesh-independent (or duplicate grids).")
+    if de21 == 0:
+        res_tied = {
+            "regime": "fine_pair_tied",
+            "convergence_ratio_R": 0.0,
+            "r_crit": r_crit,
+            "converging": False,
+            "observed_order_p": float("nan"),
+            "order_converged": False,
+            "richardson_f_exact": float("nan"),
+            "gci_fine_abs": float("nan"),
+            "gci_coarse_abs": float("nan"),
+            "gci_fine_pct": float("nan"),
+            "gci_coarse_pct": float("nan"),
+            "Fs": Fs,
+            "abs_tol": abs_tol,
+            "asymptotic_ratio": float("nan"),
+            "asymptotic_ratio_degenerate": True,
+            "equal_refinement_ratio": equal_refinement_ratio,
+            "small_refinement_ratio": small_refinement_ratio,
+            "formal_order": formal_order,
+            "order_relative_error": None,
+            "asymptotic_ratio_formal": None,
+            "formal_order_consistent": None,
+            "four_grid": None,
+            "warnings": [
+                "Fine pair is tied (f1 == f2) while f3 differs; observed order p is undefined. "
+                "Check solver output precision/digits or grid spacing (INCONCLUSIVE)."
+            ],
+            "monotonic": False,
+            "valid": False,
+            "qoi_change_21_abs": abs(e21),
+            "qoi_change_21_pct": 100.0 * abs(e21 / f1) if f1 else float("nan"),
+            "r21": r21,
+            "r32": r32,
+            "zero_reference": zero_reference,
+            "f1_zero": f1 == 0.0,
+        }
+        res_tied["status"] = _status_from_verdict(_verdict(res_tied))
+        return res_tied
 
     # Exact Roache / Celik monotonic convergence criterion for general (possibly unequal) r:
     # 0 < R < R_crit = ln(r21) / ln(r32).
@@ -258,12 +340,14 @@ def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None):
         denom_32 = float("nan")
         rp = float("nan")
 
-    # Cancellation-safe Richardson extrapolation: (r^p*f1 - f2)/(r^p - 1) == f1 + (f1 - f2)/(r^p - 1)
-    f_exact = (f1 + (f1 - f2) / denom_21) if (isfinite(denom_21) and denom_21 != 0.0) else float("nan")
-    eps21 = abs(e21 / f1) if f1 != 0.0 else float("inf")
-    eps32 = abs(e32 / f2) if f2 != 0.0 else float("inf")
-    gci_fine = (Fs * eps21 / denom_21) if (isfinite(denom_21) and denom_21 > 0.0) else float("nan")
-    gci_coarse = (Fs * eps32 / denom_32) if (isfinite(denom_32) and denom_32 > 0.0) else float("nan")
+    # Cancellation-safe Richardson extrapolation: (r^p*f1 - f2)/(r^p - 1) == f1 - e21/(r^p - 1)
+    f_exact = (f1 - e21 / denom_21) if (isfinite(denom_21) and denom_21 != 0.0) else float("nan")
+    gci_fine_abs = (Fs * abs(e21) / denom_21) if (isfinite(denom_21) and denom_21 > 0.0) else float("nan")
+    gci_coarse_abs = (Fs * abs(e32) / denom_32) if (isfinite(denom_32) and denom_32 > 0.0) else float("nan")
+    eps21 = abs(e21 / f1) if f1 != 0.0 else float("nan")
+    eps32 = abs(e32 / f2) if f2 != 0.0 else float("nan")
+    gci_fine = (Fs * eps21 / denom_21) if (isfinite(eps21) and isfinite(denom_21) and denom_21 > 0.0) else float("nan")
+    gci_coarse = (Fs * eps32 / denom_32) if (isfinite(eps32) and isfinite(denom_32) and denom_32 > 0.0) else float("nan")
     denom_ar = rp * gci_fine
     asymptotic_ratio = (
         (gci_coarse / denom_ar)
@@ -282,12 +366,23 @@ def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None):
     asymptotic_ratio_degenerate = bool(equal_refinement_ratio or ar_matches_f_ratio)
 
     warnings: list[str] = []
+    if Fs < STANDARD_FS * (1.0 - BOUNDARY_REL_TOL):
+        warnings.append(
+            f"safety factor Fs={Fs:g} is below Roache's 3-grid standard {STANDARD_FS:g}; "
+            "verdict capped at WARN."
+        )
     if small_refinement_ratio:
         warnings.append(
             f"refinement ratio below Roache's recommended {MIN_RECOMMENDED_RATIO:.1f} "
             f"(r21={r21:.3f}, r32={r32:.3f}); discretization error may be hard to separate from noise."
         )
-    if equal_refinement_ratio and converging:
+    if zero_reference:
+        reference = "f1" if f1 == 0.0 else "f2"
+        warnings.append(
+            f"{reference} = 0 makes the relative GCI undefined for its pair. "
+            "Assess gci_fine_abs against a justified --abs-tol in QoI units."
+        )
+    elif equal_refinement_ratio and converging:
         warnings.append(
             "equal-r (r21 ~= r32) 3-grid asymptotic ratio GCI_23/(r^p*GCI_12) algebraically reduces "
             "to |f1/f2| and does NOT prove asymptotic-range convergence; supply --formal-order or a 4th grid."
@@ -307,29 +402,29 @@ def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None):
             converging
             and order_converged
             and isfinite(order_relative_error)
-            and (order_relative_error <= FORMAL_ORDER_REL_TOL)
+            and (order_relative_error <= FORMAL_ORDER_REL_TOL * (1.0 + BOUNDARY_REL_TOL))
         )
         try:
             d21_f = expm1(formal_order * lnr21)
             d32_f = expm1(formal_order * lnr32)
             rp_f = 1.0 + d21_f
-            gci_f_fine = Fs * eps21 / d21_f if d21_f > 0.0 else float("nan")
-            gci_f_coarse = Fs * eps32 / d32_f if d32_f > 0.0 else float("nan")
+            gci_f_fine = Fs * eps21 / d21_f if (isfinite(eps21) and d21_f > 0.0) else float("nan")
+            gci_f_coarse = Fs * eps32 / d32_f if (isfinite(eps32) and d32_f > 0.0) else float("nan")
             den_f = rp_f * gci_f_fine
             asymptotic_ratio_formal = (
                 gci_f_coarse / den_f if (den_f != 0.0 and isfinite(den_f) and isfinite(gci_f_coarse)) else float("nan")
             )
         except OverflowError:
             asymptotic_ratio_formal = float("nan")
-        if converging and isfinite(order_relative_error) and order_relative_error > FORMAL_ORDER_REL_TOL:
+        if converging and isfinite(order_relative_error) and not formal_order_consistent:
             warnings.append(
                 f"observed order p={p:.3f} deviates {100.0 * order_relative_error:.1f}% from "
                 f"formal order {formal_order:.3f} (threshold {100.0 * FORMAL_ORDER_REL_TOL:.0f}%)."
             )
 
     four_grid = None
-    if h4 is not None:
-        if f3 == f2:
+    if dh4 is not None:
+        if df3 == df2:
             four_grid = {
                 "p_234": float("nan"),
                 "converging_234": False,
@@ -338,7 +433,7 @@ def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None):
             }
             warnings.append("4-grid check: f2 == f3 on coarse triplet; cannot compare observed orders.")
         else:
-            coarse_res = gci(h2, f2, h3, f3, h4, f4, Fs=Fs)
+            coarse_res = gci(dh2, df2, dh3, df3, dh4, df4, Fs=Fs)
             p_234 = coarse_res["observed_order_p"]
             denom_p = max(abs(p), abs(p_234)) if (isfinite(p) and isfinite(p_234)) else 0.0
             rel_diff = (abs(p - p_234) / denom_p) if denom_p > 0.0 else float("nan")
@@ -348,7 +443,7 @@ def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None):
                 and order_converged
                 and coarse_res["order_converged"]
                 and isfinite(rel_diff)
-                and rel_diff <= FOUR_GRID_ORDER_REL_TOL
+                and rel_diff <= FOUR_GRID_ORDER_REL_TOL * (1.0 + BOUNDARY_REL_TOL)
             )
             four_grid = {
                 "p_234": p_234,
@@ -361,6 +456,17 @@ def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None):
                     f"4-grid order check inconsistent: p_123={p:.3f} vs p_234={p_234:.3f} "
                     f"(converging_234={coarse_res['converging']})."
                 )
+        r43 = float(dh4 / dh3)
+        four_grid["r43"] = r43
+        r43_ok = r43 >= MIN_RECOMMENDED_RATIO * (1.0 - BOUNDARY_REL_TOL)
+        four_grid["corroborates"] = (
+            four_grid["consistent"] and not small_refinement_ratio and r43_ok
+        )
+        if not r43_ok:
+            warnings.append(
+                f"4-grid check: r43={r43:.3f} < {MIN_RECOMMENDED_RATIO:g}. "
+                "The fourth grid is too close to the third to corroborate the observed order."
+            )
 
     if R <= 0.0:
         regime = "oscillatory"
@@ -373,10 +479,9 @@ def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None):
         converging
         and isfinite(p)
         and p > 0.0
-        and isfinite(gci_fine)
-        and gci_fine > 0.0
-        and isfinite(gci_coarse)
-        and gci_coarse > 0.0
+        and isfinite(f_exact)
+        and isfinite(gci_fine_abs)
+        and gci_fine_abs > 0.0
     )
     res = {
         "regime": regime,
@@ -386,8 +491,12 @@ def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None):
         "observed_order_p": p,
         "order_converged": order_converged,
         "richardson_f_exact": f_exact,
-        "gci_fine_pct": 100.0 * gci_fine,
-        "gci_coarse_pct": 100.0 * gci_coarse,
+        "gci_fine_abs": gci_fine_abs,
+        "gci_coarse_abs": gci_coarse_abs,
+        "gci_fine_pct": 100.0 * gci_fine if isfinite(gci_fine) else float("nan"),
+        "gci_coarse_pct": 100.0 * gci_coarse if isfinite(gci_coarse) else float("nan"),
+        "Fs": Fs,
+        "abs_tol": abs_tol,
         "asymptotic_ratio": asymptotic_ratio,
         "asymptotic_ratio_degenerate": asymptotic_ratio_degenerate,
         "equal_refinement_ratio": equal_refinement_ratio,
@@ -400,9 +509,13 @@ def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None):
         "warnings": warnings,
         "monotonic": R > 0.0,
         "valid": valid,
-        "qoi_change_21_pct": 100.0 * eps21,
+        "qoi_change_21_abs": abs(e21),
+        "qoi_change_21_pct": 100.0 * eps21 if isfinite(eps21) else float("nan"),
         "r21": r21,
         "r32": r32,
+        "zero_reference": zero_reference,
+        "f1_zero": df1 == 0,
+        "f2_zero": df2 == 0,
     }
     res["status"] = _status_from_verdict(_verdict(res))
     return res
@@ -422,6 +535,11 @@ def _verdict(res):
             "INCONCLUSIVE - all grid differences are zero (f1 == f2 == f3); "
             "observed order p and GCI are undefined."
         )
+    if res.get("regime") == "fine_pair_tied":
+        return (
+            "INCONCLUSIVE - fine pair is tied (f1 == f2) while f3 differs; "
+            "observed order p is undefined (check output precision or grid spacing)."
+        )
     R = res["convergence_ratio_R"]
     r_crit = res.get("r_crit", 1.0)
     # Reject non-converging data FIRST — a small/positive GCI is meaningless there.
@@ -434,14 +552,33 @@ def _verdict(res):
             f"(convergence ratio R={R:.3f} >= R_crit={r_crit:.3f}): no positive observed order p exists. "
             "Do NOT report a GCI; fix the model / add grids."
         )
+    if not isfinite(res["richardson_f_exact"]):
+        return "REJECT - Richardson extrapolation overflowed (non-finite f_exact); check input scaling."
     if not res["valid"] or not isfinite(res["observed_order_p"]) or res["observed_order_p"] <= 0.0:
         return (f"REJECT - not in the asymptotic range (p={res['observed_order_p']:.3f}); GCI not meaningful.")
     if not res["order_converged"]:
         return "MARGINAL - order-of-accuracy iteration did not converge; treat p (and the GCI) with caution."
 
-    ok_band = res["gci_fine_pct"] <= 3.0 and res["qoi_change_21_pct"] <= 2.0
-    if not ok_band:
-        return "FAIL - refine further; QoI not yet mesh-independent."
+    abs_tol = res.get("abs_tol")
+    if abs_tol is not None:
+        ok_band = isfinite(res["gci_fine_abs"]) and res["gci_fine_abs"] <= abs_tol * (1.0 + BOUNDARY_REL_TOL)
+        if not ok_band:
+            return (
+                f"FAIL - fine-grid absolute GCI ({res['gci_fine_abs']:.5g}) exceeds "
+                f"abs_tol ({abs_tol:.5g}); refine further."
+            )
+    else:
+        if res.get("f1_zero") or not isfinite(res["gci_fine_pct"]):
+            return (
+                "INCONCLUSIVE - relative GCI undefined at f1 = 0; "
+                "supply --abs-tol in QoI units to gate on gci_fine_abs."
+            )
+        ok_band = (
+            res["gci_fine_pct"] <= 3.0 * (1.0 + BOUNDARY_REL_TOL)
+            and res["qoi_change_21_pct"] <= 2.0 * (1.0 + BOUNDARY_REL_TOL)
+        )
+        if not ok_band:
+            return "FAIL - refine further; QoI not yet mesh-independent."
 
     if res.get("small_refinement_ratio"):
         return (
@@ -458,99 +595,159 @@ def _verdict(res):
 
     four_grid = res.get("four_grid")
     if four_grid is not None and not four_grid["consistent"]:
+        p234 = four_grid["p_234"]
+        p234_s = f"{p234:.3f}" if isfinite(p234) else "n/a"
         return (
             f"MARGINAL - small GCI, but 4-grid observed orders disagree "
-            f"(p_123={res['observed_order_p']:.3f} vs p_234={four_grid['p_234']:.3f}); refine further."
+            f"(p_123={res['observed_order_p']:.3f} vs p_234={p234_s}); refine further."
         )
 
-    ok_asym = 0.9 <= res["asymptotic_ratio"] <= 1.1
-    if not ok_asym:
-        return "MARGINAL - small GCI but asymptotic ratio off 1.0; add a grid to confirm."
+    if res.get("Fs", STANDARD_FS) < STANDARD_FS * (1.0 - BOUNDARY_REL_TOL):
+        return (
+            f"WARN - safety factor Fs={res['Fs']:g} < {STANDARD_FS:g} (Roache 3-grid standard); "
+            "cannot certify PASS."
+        )
 
     corroborated = (
         res.get("formal_order_consistent") is True
-        or (four_grid is not None and four_grid["consistent"])
+        or (four_grid is not None and four_grid["corroborates"])
     )
     if corroborated:
-        return "PASS - converging (0<R<R_crit), fine-grid GCI small, and observed order corroborated."
-    if res.get("asymptotic_ratio_degenerate"):
+        return "PASS - converging (0<R<R_crit), fine-grid GCI within tolerance, and observed order corroborated."
+    if four_grid is not None:
+        return (
+            f"WARN - orders agree but r43 < {MIN_RECOMMENDED_RATIO:g}. "
+            "Use a more widely spaced fourth grid or an independently justified formal order."
+        )
+    if res.get("asymptotic_ratio_degenerate") and not res.get("f2_zero"):
         return (
             "WARN - converging (0<R<R_crit), p>0, fine-grid GCI small, "
             "but 3-grid AR is algebraically |f1/f2|; confirm asymptotic range with --formal-order or --grid4."
         )
-    return "PASS - converging (0<R<R_crit), p>0, fine-grid GCI small, and in the asymptotic range."
+    return "WARN - observed order lacks independent corroboration."
+
+
+def _json_safe(obj):
+    """Replace NaN/Inf floats with None for strict RFC 8259 JSON serialization."""
+    if isinstance(obj, float):
+        return obj if isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_json_safe(v) for v in obj]
+    return obj
 
 
 def _parse_cli(argv):
     """Parse 6 positional floats plus optional flags without breaking on negative QoIs."""
+    if len(argv) == 1 and argv[0] in ("-h", "--help"):
+        return None
     positionals = []
     formal_order = None
-    Fs = 1.25
+    Fs = STANDARD_FS
     h4 = None
     f4 = None
+    abs_tol = None
+    as_json = False
+    seen: set[str] = set()
     i = 0
     while i < len(argv):
         tok = argv[i]
         if tok in ("-h", "--help"):
-            return None
-        if tok == "--formal-order":
+            raise ValueError("Pass -h/--help alone to display usage.")
+        if tok in ("--json", "--formal-order", "--fs", "--abs-tol", "--grid4"):
+            if tok in seen:
+                raise ValueError(f"Duplicate option: {tok}")
+            seen.add(tok)
+        if tok == "--json":
+            as_json = True
+            i += 1
+        elif tok == "--formal-order":
             if i + 1 >= len(argv):
                 raise ValueError("--formal-order requires a numeric value.")
-            formal_order = float(argv[i + 1])
+            formal_order = _parse_decimal_arg(argv[i + 1])
             i += 2
         elif tok == "--fs":
             if i + 1 >= len(argv):
                 raise ValueError("--fs requires a numeric value.")
-            Fs = float(argv[i + 1])
+            Fs = _parse_decimal_arg(argv[i + 1])
+            i += 2
+        elif tok == "--abs-tol":
+            if i + 1 >= len(argv):
+                raise ValueError("--abs-tol requires a numeric value.")
+            abs_tol = _parse_decimal_arg(argv[i + 1])
             i += 2
         elif tok == "--grid4":
             if i + 2 >= len(argv):
                 raise ValueError("--grid4 requires two numeric values: h4 f4.")
-            h4 = float(argv[i + 1])
-            f4 = float(argv[i + 2])
+            h4 = _parse_decimal_arg(argv[i + 1])
+            f4 = _parse_decimal_arg(argv[i + 2])
             i += 3
         elif tok.startswith("--"):
             raise ValueError(f"Unknown option: {tok}")
         else:
-            positionals.append(float(tok))
+            positionals.append(_parse_decimal_arg(tok))
             i += 1
     if len(positionals) != 6:
         raise ValueError("Expected 6 positional numbers: h1 f1 h2 f2 h3 f3.")
-    return positionals, Fs, formal_order, h4, f4
+    return positionals, Fs, formal_order, h4, f4, abs_tol, as_json
 
 
 def main(argv):
-    if not argv or any(tok in ("-h", "--help") for tok in argv):
+    if not argv:
         print(__doc__)
-        return 0 if argv else 2
+        return 2
     try:
         parsed = _parse_cli(argv)
         if parsed is None:
             print(__doc__)
             return 0
-        positionals, Fs, formal_order, h4, f4 = parsed
+        positionals, Fs, formal_order, h4, f4, abs_tol, as_json = parsed
         h1, f1, h2, f2, h3, f3 = positionals
         res = gci(
             h1, f1, h2, f2, h3, f3,
-            Fs=Fs, formal_order=formal_order, h4=h4, f4=f4,
+            Fs=Fs, formal_order=formal_order, h4=h4, f4=f4, abs_tol=abs_tol,
         )
     except ValueError as e:
-        print(f"error: {e}")
+        if "--json" in argv:
+            print(json.dumps({"status": "ERROR", "error": str(e), "exit_code": 2}))
+        else:
+            print(f"error: {e}")
         return 2
+
+    verdict = _verdict(res)
+    status = _status_from_verdict(verdict)
+    exit_code = EXIT_CODES[status]
+
+    if as_json:
+        payload = _json_safe({**res, "verdict": verdict, "exit_code": exit_code})
+        print(json.dumps(payload, indent=2, allow_nan=False))
+        return exit_code
+
+    def percentage(value):
+        return f"{value:.3f} %" if isfinite(value) else "n/a"
+
+    def qty(value):
+        return f"{value:.5g}" if isfinite(value) else "n/a"
+
     print(f"refinement ratios     = r21 {res['r21']:.3f}, r32 {res['r32']:.3f}")
     print(f"convergence ratio R   = {res['convergence_ratio_R']:.3f}  (0<R<R_crit={res['r_crit']:.3f} converging)")
     print(f"observed order p      = {res['observed_order_p']:.3f}"
           f"{'' if res['order_converged'] else '  (iteration NOT converged)'}")
-    print(f"Richardson f_exact    = {res['richardson_f_exact']:.5g}")
-    print(f"GCI_fine              = {res['gci_fine_pct']:.3f} %")
-    print(f"GCI_coarse            = {res['gci_coarse_pct']:.3f} %")
+    print(f"Richardson f_exact    = {qty(res['richardson_f_exact'])}")
+    print(f"GCI_fine (abs)        = +/- {qty(res['gci_fine_abs'])}  (QoI units)")
+    print(f"GCI_fine              = {percentage(res['gci_fine_pct'])}")
+    print(f"GCI_coarse            = {percentage(res['gci_coarse_pct'])}")
+    if res["abs_tol"] is not None:
+        print(f"abs tolerance         = {qty(res['abs_tol'])}  (QoI units)")
     ar_note = (
         "(DEGENERATE: = |f1/f2| with 3-grid p; use --formal-order or --grid4)"
         if res["asymptotic_ratio_degenerate"]
         else "(want ~1.0)"
     )
-    print(f"asymptotic ratio      = {res['asymptotic_ratio']:.4f}  {ar_note}")
-    print(f"QoI change (fine pair)= {res['qoi_change_21_pct']:.3f} %")
+    ar = res["asymptotic_ratio"]
+    print("asymptotic ratio      =", f"{ar:.4f}  {ar_note}" if isfinite(ar) else "n/a")
+    print(f"QoI change (fine pair)= {percentage(res['qoi_change_21_pct'])}  (abs {qty(res['qoi_change_21_abs'])})")
     if res["formal_order"] is not None:
         rel_err = res["order_relative_error"]
         ar_formal = res["asymptotic_ratio_formal"]
@@ -570,10 +767,8 @@ def main(argv):
         )
     for w in res["warnings"]:
         print(f"warning               = {w}")
-    verdict = _verdict(res)
-    status = _status_from_verdict(verdict)
     print(f"verdict               = {verdict}")
-    return EXIT_CODES[status]
+    return exit_code
 
 
 if __name__ == "__main__":

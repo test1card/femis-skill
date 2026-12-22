@@ -19,7 +19,7 @@
     { "file": "references/fracture-mechanics.md", "title": "Fracture mechanics \u2014 practitioner-grade analysis brief", "lines": 218 },
     { "file": "references/material-modeling.md", "title": "Material Modeling, Constitutive Models & Calibration \u2014 Practitioner Brief", "lines": 350 },
     { "file": "references/mechanical-connections.md", "title": "Mechanical Connections & Joints in FEM/CAE \u2014 Engineering Reference", "lines": 534 },
-    { "file": "references/meshing-convergence.md", "title": "Meshing, Element Technology, and Mesh Convergence \u2014 Practitioner Brief", "lines": 823 },
+    { "file": "references/meshing-convergence.md", "title": "Meshing, Element Technology, and Mesh Convergence \u2014 Practitioner Brief", "lines": 836 },
     { "file": "references/ml-surrogates-and-rom.md", "title": "ML Surrogates, Data-Driven ROM & Digital Twins", "lines": 206 },
     { "file": "references/optimization-calibration.md", "title": "Optimization, Calibration & Model Updating", "lines": 74 },
     { "file": "references/plasticity-inelastic-assessment.md", "title": "Plasticity & Inelastic Assessment \u2014 Design-by-Analysis Reference", "lines": 215 },
