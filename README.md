@@ -45,7 +45,7 @@ when_to_use:
   - finite-element (FEM / FEA) and CAE analysis; element / solver / unit selection
   - mesh-independence / Grid Convergence Index (GCI); verification & validation (V&V) and UQ
   - headless / batch solving; parsing .rst / .rth / .op2 / .f06 results
-  - deciding what an agent may run headless vs what requires human engineering judgment
+  - reviewing boundary conditions, defeaturing, visual contours, and engineering claims before sign-off
 not_for: [driving solvers (pair with an executor), pure CAD modeling, closed-form hand calcs]
 pair_with: [PyMAPDL, PyMechanical, PyFluent, Abaqus, OpenFOAM, MSC/Simcenter Nastran, COMSOL, OASiS, CAE MCP]
 physics: [structural, thermal, CFD, electromagnetics, vibro-acoustics/NVH, multibody, multiphysics, fracture, fatigue, composites, buckling, explicit-dynamics]
@@ -82,7 +82,7 @@ Agent compliance depends on the host, model and available tools.
 ## What's inside
 
 ```
-SKILL.md                 # lean router: DIAGNOSTIC/VERIFIED model, 5 hard rules, fail-closed MCP contract, domain router, triage
+SKILL.md                 # lean router: DIAGNOSTIC/VERIFIED model, BC intake, 5 hard rules, read-only review, visual checkpoints, fail-closed MCP contract, triage
 EVIDENCE.md              # what is verified, sourced, and not yet proven
 CHANGELOG.md             # release notes
 SECURITY.md              # private reporting guidance for unsafe automation/security issues
@@ -170,14 +170,20 @@ A robust workflow looks like this:
 
 1. **Intake / BC & assumption table** — align the requirement with the actual geometry/deck before
    meshing or launch: define the objective, QoI, materials, constraints, load cases, acceptance tolerance,
-   and list open physical assumptions ordered by QoI impact for engineer sign-off.
-   *Human-owned decisions:* load basis, allowables, design code, idealization, and final design acceptance.
+   and open physical assumptions ordered by QoI impact (including defeaturing when simplifying geometry
+   changes load/heat paths, contact area, or radiation sight lines). Verify actual tagged faces, areas,
+   and load integrals against independent targets before launch.
+   *Human-owned decisions:* load basis, allowables, design code, idealization, baseline overwrites, and final design acceptance.
 
 2. **Governance / status discipline** — use `femis` to classify every run as **DIAGNOSTIC** (setup/debug check; never
    quoted as an engineering result) or **VERIFIED** (all 5 hard engineering rules satisfied).
 
-3. **Geometry and meshing** — use the appropriate geometry/meshing tool (FreeCAD, Gmsh, PyPrimeMesh,
-   PyMechanical, or a commercial meshing API). `femis` governs mesh adequacy; it is not itself a mesher.
+3. **Geometry, meshing & visual checkpoints** — use the appropriate geometry/meshing tool (FreeCAD, Gmsh,
+   PyPrimeMesh, PyMechanical, or a commercial meshing API), verify headless support for the installed solver
+   version/license, and drop labeled renders/plots into chat for risky spots (BC/contact faces, thin walls,
+   holes, solved contours). When authoring a new deck template or changing BC/load syntax, API wrappers, or
+   extractors, run a minimal analytical smoke test and read back the solver's echoed options first. `femis`
+   governs mesh adequacy; it is not itself a mesher.
 
 4. **Solver execution** — pair with a fail-closed executor/MCP that runs models (zero `exec()`/`eval()`, strict
    path-jail, APDL `/SYS` denylist, real binary result parsing), for example:
