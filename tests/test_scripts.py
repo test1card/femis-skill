@@ -418,10 +418,46 @@ def test_gci_formal_order_and_weak_fourth_grid():
     # An independently known order is sufficient, unless the data contradict it.
     agreement = gci.gci(*grids, formal_order=2, h4=4.04, f4=101.63216)
     assert not agreement["four_grid"]["corroborates"]
+    assert agreement["n_grids"] == 4
+    assert agreement["grid_span_abs"] == pytest.approx(101.63216 - 100.1, abs=1e-12)
     assert agreement["status"] == "PASS"
     disagreement = gci.gci(*grids, formal_order=2, h4=4.04, f4=101.7)
     assert not disagreement["four_grid"]["consistent"]
     assert disagreement["status"] == "MARGINAL"
+
+
+def test_gci_small_span_inflection_counterexamples_never_pass():
+    # e(x) = 200 * [1 - (1 - x/1.3)^n] at x=(1, 1.3, 1.69): true fine-grid error is ~199 mK,
+    # even though 3*span is << 100 mK. Must never pass GCI just because span is tiny.
+    hs = (1.0, 1.3, 1.69)
+    f_n4 = tuple(200.0 * (1.0 - (1.0 - x / 1.3) ** 4) for x in hs)
+    res4 = gci.gci(hs[0], f_n4[0], hs[1], f_n4[1], hs[2], f_n4[2], formal_order=2.0, abs_tol=100.0)
+    assert res4["status"] == "REJECT"
+    assert res4["n_grids"] == 3
+    assert res4["grid_span_abs"] == pytest.approx(max(f_n4) - min(f_n4), rel=1e-9)
+    assert 3.0 * res4["grid_span_abs"] < 10.0  # tiny span despite ~199 mK true error
+
+    f_n3 = tuple(200.0 * (1.0 - (1.0 - x / 1.3) ** 3) for x in hs)
+    res3 = gci.gci(hs[0], f_n3[0], hs[1], f_n3[1], hs[2], f_n3[2], formal_order=2.0, abs_tol=100.0)
+    assert res3["status"] == "MARGINAL"
+    assert res3["n_grids"] == 3
+    assert res3["grid_span_abs"] == pytest.approx(max(f_n3) - min(f_n3), rel=1e-9)
+
+
+def test_gci_grid_span_reported_on_zero_tied_and_offset_invariant():
+    zero = gci.gci(1.0, 273.15, 2.0, 273.15, 4.0, 273.15)
+    assert zero["status"] == "INCONCLUSIVE"
+    assert zero["n_grids"] == 3
+    assert zero["grid_span_abs"] == 0.0
+
+    tied = gci.gci(1.0, 273.15, 2.0, 273.15, 4.0, 274.15)
+    assert tied["status"] == "INCONCLUSIVE"
+    assert tied["grid_span_abs"] == pytest.approx(1.0, abs=1e-12)
+
+    from decimal import Decimal
+    c_res = gci.gci(Decimal("1"), Decimal("0.0"), Decimal("2"), Decimal("0.3"), Decimal("4"), Decimal("1.5"))
+    k_res = gci.gci(Decimal("1"), Decimal("273.15"), Decimal("2"), Decimal("273.45"), Decimal("4"), Decimal("274.65"))
+    assert c_res["grid_span_abs"] == k_res["grid_span_abs"] == pytest.approx(1.5, abs=1e-15)
 
 
 @pytest.mark.parametrize(

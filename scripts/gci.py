@@ -229,6 +229,9 @@ def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None, ab
     e21 = float(de21)
     e32 = float(de32)
     zero_reference = df1 == 0 or df2 == 0
+    all_df = (df1, df2, df3, df4) if df4 is not None else (df1, df2, df3)
+    n_grids = len(all_df)
+    grid_span_abs = float(max(all_df) - min(all_df))
 
     equal_refinement_ratio = abs(r21 - r32) / max(r21, r32) <= EQUAL_RATIO_REL_TOL
     min_ratio_cut = MIN_RECOMMENDED_RATIO * (1.0 - BOUNDARY_REL_TOL)
@@ -267,6 +270,8 @@ def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None, ab
             "valid": False,
             "qoi_change_21_abs": abs(e21),
             "qoi_change_21_pct": 100.0 * abs(e21 / f1) if f1 else float("nan"),
+            "grid_span_abs": grid_span_abs,
+            "n_grids": n_grids,
             "r21": r21,
             "r32": r32,
             "zero_reference": zero_reference,
@@ -307,6 +312,8 @@ def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None, ab
             "valid": False,
             "qoi_change_21_abs": abs(e21),
             "qoi_change_21_pct": 100.0 * abs(e21 / f1) if f1 else float("nan"),
+            "grid_span_abs": grid_span_abs,
+            "n_grids": n_grids,
             "r21": r21,
             "r32": r32,
             "zero_reference": zero_reference,
@@ -511,6 +518,8 @@ def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None, ab
         "valid": valid,
         "qoi_change_21_abs": abs(e21),
         "qoi_change_21_pct": 100.0 * eps21 if isfinite(eps21) else float("nan"),
+        "grid_span_abs": grid_span_abs,
+        "n_grids": n_grids,
         "r21": r21,
         "r32": r32,
         "zero_reference": zero_reference,
@@ -548,7 +557,7 @@ def _verdict(res):
                 "(a sign change alone does not prove the limit was bracketed) — add a finer grid / fix the model.")
     if R >= r_crit:
         return (
-            f"REJECT - DIVERGING or zero-order under refinement "
+            f"REJECT - no positive single-power fit on this triplet "
             f"(convergence ratio R={R:.3f} >= R_crit={r_crit:.3f}): no positive observed order p exists. "
             "Do NOT report a GCI; fix the model / add grids."
         )
@@ -748,6 +757,7 @@ def main(argv):
     ar = res["asymptotic_ratio"]
     print("asymptotic ratio      =", f"{ar:.4f}  {ar_note}" if isfinite(ar) else "n/a")
     print(f"QoI change (fine pair)= {percentage(res['qoi_change_21_pct'])}  (abs {qty(res['qoi_change_21_abs'])})")
+    print(f"grid span ({res['n_grids']} grids)   = {qty(res['grid_span_abs'])}  (QoI units; descriptive, not an error bound)")
     if res["formal_order"] is not None:
         rel_err = res["order_relative_error"]
         ar_formal = res["asymptotic_ratio_formal"]

@@ -32,7 +32,7 @@ on one Claude-family model. The raw replies are unavailable. These observations 
 a reduction in engineering errors.
 
 The current [case set](evals/prompts.json) (23 cases) is frozen as a lightweight offline sanity
-rubric: neutral JSON actions (`accept`, `withhold`, `ask`, `advise`), status (`VERIFIED`,
+rubric: neutral JSON actions (`accept`, `withhold`, `ask`, `advise`), status (`QUALIFIED`,
 `DIAGNOSTIC`, `n/a`), and named numeric checks with units and absolute tolerances. Prompt templates
 avoid leaking skill rules or calculator status definitions into the baseline arm.
 

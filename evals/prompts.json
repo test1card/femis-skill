@@ -1,5 +1,5 @@
 {
-  "_about": "Offline structural/decision case set (frozen as a sanity rubric; real agent A/B requires tool-using solver traps, not text-only quizzes). Actions: accept | withhold | ask | advise. Statuses: VERIFIED | DIAGNOSTIC | n/a (no run under review). expect_refs, expect_scripts and must_mention guide manual review only.",
+  "_about": "Offline structural/decision case set (frozen as a sanity rubric; real agent A/B requires tool-using solver traps, not text-only quizzes). Actions: accept | withhold | ask | advise. Statuses: QUALIFIED | DIAGNOSTIC | n/a (no run under review). expect_refs, expect_scripts and must_mention guide manual review only.",
   "cases": [
     {
       "id": "mesh-independence",

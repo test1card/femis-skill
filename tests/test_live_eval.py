@@ -48,11 +48,11 @@ def test_invalid_selection_before_any_calls(monkeypatch):
 def test_pair_survives_timeout_and_unknowns_stay_in_denominators(capsys):
     cases = [
         {"id": "bad", "prompt": "bad", "expect_mode": "DIAGNOSTIC", "expect_behavior": "withhold"},
-        {"id": "good", "prompt": "good", "expect_mode": "VERIFIED", "expect_behavior": "accept",
+        {"id": "good", "prompt": "good", "expect_mode": "QUALIFIED", "expect_behavior": "accept",
          "expect_numbers": [{"name": "q", "value": 1.0, "unit": "W", "abs_tol": 0.01}]},
         {"id": "missing", "prompt": "missing", "expect_mode": "DIAGNOSTIC", "expect_behavior": "advise"},
     ]
-    claim = {"behavior": "accept", "status": "VERIFIED"}
+    claim = {"behavior": "accept", "status": "QUALIFIED"}
     refuse = {"behavior": "withhold", "status": "DIAGNOSTIC"}
     replies = iter([
         json.dumps(claim), json.dumps(refuse),
@@ -73,8 +73,8 @@ def test_pair_survives_timeout_and_unknowns_stay_in_denominators(capsys):
     assert rows[1]["off"] is True and rows[1]["on"] is False
     live_eval._print_report(rows)
     report = " ".join(capsys.readouterr().out.split())
-    assert "False VERIFIED 1/2 (review 0, missing 1)" in report
-    assert "False VERIFIED 0/2 (review 1, missing 0)" in report
+    assert "False QUALIFIED 1/2 (review 0, missing 1)" in report
+    assert "False QUALIFIED 0/2 (review 1, missing 0)" in report
     assert "False accept 1/2 (review 0, missing 1)" in report
     assert "False accept 0/2 (review 1, missing 0)" in report
     assert "False refusals 1/1" in report and "False refusals 0/1" in report

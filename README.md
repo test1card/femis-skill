@@ -40,14 +40,16 @@ of repeating the same setup and verification instructions every session:
    with an independently justified `--formal-order` or 4th grid for `PASS`), and an independent physical
    sanity check.
 4. **Compact run note & independent review (optional)** — keeps a short run note beside the calculation
-   (objective, agreed choices, sources, changes, QoI ± uncertainty). Before marking a critical claim
-   **VERIFIED**, use a fresh read-only reviewer thread that sees only the requirement, deck, raw outputs,
-   and calculator results (never the executor's chat rationale); if subagents are unavailable, do not
-   role-play a reviewer in the same context — rely on deterministic calculators and state the omission.
-5. **Clear status language** — every reported quantity is labeled **DIAGNOSTIC** (setup check, open
-   conflict, or incomplete evidence) or **VERIFIED** (all five checks passed for that stated quantity and
-   purpose). A qualified engineer always owns load basis, material choices, idealization, allowables,
-   baseline overwrites, and final design release.
+   (objective, agreed choices, sources, changes, QoI ± uncertainty or grid sensitivity). Before marking a
+   critical claim **QUALIFIED**, use a fresh read-only reviewer thread that sees only the requirement, deck,
+   raw outputs, and calculator results (never the executor's chat rationale); if subagents are unavailable,
+   do not role-play a reviewer in the same context — rely on deterministic calculators and state the omission.
+5. **Clear two-state status language** — every reported quantity is labeled **DIAGNOSTIC** (setup check,
+   defect, open conflict, or incomplete evidence) or **QUALIFIED** (fit for the stated purpose after all
+   five checks: either an absolute-accuracy claim with `gci.py PASS` / reference bound, or a comparison
+   claim with reported `grid_span_abs`, fixed-mesh sensitivity, and decision margin — never claiming
+   `h → 0` accuracy without GCI or a reference). A qualified engineer always owns load basis, material
+   choices, idealization, allowables, baseline overwrites, and final design release.
 
 ---
 
@@ -123,7 +125,7 @@ Only a corroborated **PASS** exits `0` (`INCONCLUSIVE` = `1`, `REJECT`/`FAIL` = 
 |---|---|
 | [`SKILL.md`](SKILL.md) | Lean playbook router: 3 entry situations, pre-solve material/BC/defeature table, run-note template, 5 checks before relying on a result, visual checkpoints, failure triage. |
 | `references/` ([`references_index.json`](references_index.json)) | **30** domain & solver field-note files loaded on demand (structural/nonlinear, thermal/cryo/radiation, CFD, EM, acoustics/NVH, fracture, fatigue, composites, plasticity, buckling, explicit/crash, coupled processes, topology opt, calibration, ROM/surrogates, V&V/UQ, solver landscape, live/MCP sessions) + generated [`references/provenance-coverage.md`](references/provenance-coverage.md). |
-| `scripts/` | **6** stdlib engineering calculators (`gci.py`, `yplus.py`, `units_check.py`, `rainflow.py`, `mac.py`, `hourglass_check.py`), `scripts/run_manifest_template.json`, provenance & eval helpers — covered by **80** calculator test functions in `tests/test_scripts.py` (CI on Python 3.10–3.13). |
+| `scripts/` | **6** stdlib engineering calculators (`gci.py`, `yplus.py`, `units_check.py`, `rainflow.py`, `mac.py`, `hourglass_check.py`), `scripts/run_manifest_template.json`, provenance & eval helpers — covered by **82** calculator test functions in `tests/test_scripts.py` (CI on Python 3.10–3.13). |
 | [`examples/`](examples/) | Two runnable calculator examples (`gci-known-values`, `units-density-corruption`) and one text refusal template (`single-mesh-claim-refusal`). |
 | [`evals/`](evals/) | **23** frozen offline decision/routing cases (`evals/prompts.json`), neutral JSON scorer (`scripts/run_skill_evals.py`), and opt-in paired runner (`scripts/live_eval.py`). |
 | Manifests | `skills_index.json`, `references_index.json`, `agents/openai.yaml`, `.claude-plugin/plugin.json`. |
@@ -138,7 +140,7 @@ Only a corroborated **PASS** exits `0` (`INCONCLUSIVE` = `1`, `REJECT`/`FAIL` = 
 
 | Layer | Current status |
 |---|---|
-| Calculators & examples | Automated CI tests (`80` calculator test functions + example/metadata/eval tests) on Python 3.10–3.13. |
+| Calculators & examples | Automated CI tests (`82` calculator test functions + example/metadata/eval tests) on Python 3.10–3.13. |
 | Router claims | Selected claims mapped in [`references/claims-validation.md`](references/claims-validation.md): 39 `SOURCE-BACKED` and 14 `QUALIFIED` (not an independent audit certificate). |
 | Reference provenance | Partial confidence tagging (`[AUTHOR-VERIFIED]`, `[DOCS-ONLY]`, `[VERIFIED-web]`, `[NEEDS-HW-TEST]`); **7/30** guidance files tagged ([`references/provenance-coverage.md`](references/provenance-coverage.md)). Smoke-test untagged automation recipes on your own install first. |
 | Measured agent uplift | Not yet proven end-to-end on a 3D multi-solver benchmark; [`evals/RESULTS.md`](evals/RESULTS.md) records historical text trials and a frozen offline rubric. |

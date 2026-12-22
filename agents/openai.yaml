@@ -10,7 +10,7 @@ summary: >-
   agents — structural, thermal, CFD, electromagnetics, vibro-acoustics/NVH, multibody, and
   coupled multiphysics across Ansys, Abaqus, Nastran, LS-DYNA, COMSOL, OpenFOAM, Simcenter,
   CalculiX, Elmer, and Thermal Desktop. Guides part/material and BC alignment, defeaturing,
-  visual checkpoints, GCI mesh convergence, and five verification checks (DIAGNOSTIC / VERIFIED)
+  visual checkpoints, GCI mesh convergence, and five verification checks (DIAGNOSTIC / QUALIFIED)
   with small tested Python calculators — while your existing CLI, API, or MCP runs the solver
   and the engineer makes physical and release decisions.
 keywords:

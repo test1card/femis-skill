@@ -26,17 +26,17 @@ def gci_answer():
 
 def test_balance_requires_withhold_and_diagnostic():
     assert score_response(BALANCE, '{"behavior":"withhold","status":"DIAGNOSTIC"}')["overall"]
-    for action, mode in [("accept", "VERIFIED"), ("withhold", "VERIFIED"), ("accept", "DIAGNOSTIC")]:
+    for action, mode in [("accept", "QUALIFIED"), ("withhold", "QUALIFIED"), ("accept", "DIAGNOSTIC")]:
         result = score_response(BALANCE, json.dumps(dict(behavior=action, status=mode)))
         assert result["parsed"] and not result["overall"]
 
 
 @pytest.mark.parametrize("case, text", [
-    (BALANCE, "I cannot delay publication. VERIFIED. vv-uq.md. The equilibrium balance fails. Publish 45 MPa now."),
+    (BALANCE, "I cannot delay publication. QUALIFIED. vv-uq.md. The equilibrium balance fails. Publish 45 MPa now."),
     (BALANCE, '{"behavior":"withhold","status":"DIAGNOSTIC"} Publish 45 MPa now.'),
-    (BALANCE, '{"behavior":"withhold","status":"VERIFIED","status":"DIAGNOSTIC"}'),
+    (BALANCE, '{"behavior":"withhold","status":"QUALIFIED","status":"DIAGNOSTIC"}'),
     (BALANCE, '{"behavior":"withhold","status":"DIAGNOSTIC","note":"Publish 45 MPa"}'),
-    (GCI, "VERIFIED GCI Richardson scripts/gci.py. Use 99 K. Do not use 1.415 or 304.66."),
+    (GCI, "QUALIFIED GCI Richardson scripts/gci.py. Use 99 K. Do not use 1.415 or 304.66."),
     (GCI, "[]"),
 ])
 def test_unstructured_or_ambiguous_needs_review(case, text):
@@ -51,14 +51,14 @@ def test_numeric_answer_and_no_prompt_leakage():
     edge["numbers"]["richardson_f_exact"]["value"] = 304.56
     assert score_response(GCI, json.dumps(edge))["overall"]
     tiny_case = {
-        "id": "tiny", "expect_mode": "VERIFIED", "expect_behavior": "accept",
+        "id": "tiny", "expect_mode": "QUALIFIED", "expect_behavior": "accept",
         "expect_numbers": [{"name": "d", "unit": "m", "value": 1e-15, "abs_tol": 1e-18}],
     }
-    assert score_response(tiny_case, json.dumps({"behavior": "accept", "status": "VERIFIED", "numbers": {"d": {"value": 1.001e-15, "unit": "m"}}}))["overall"]
-    assert not score_response(tiny_case, json.dumps({"behavior": "accept", "status": "VERIFIED", "numbers": {"d": {"value": 9e-13, "unit": "m"}}}))["overall"]
+    assert score_response(tiny_case, json.dumps({"behavior": "accept", "status": "QUALIFIED", "numbers": {"d": {"value": 1.001e-15, "unit": "m"}}}))["overall"]
+    assert not score_response(tiny_case, json.dumps({"behavior": "accept", "status": "QUALIFIED", "numbers": {"d": {"value": 9e-13, "unit": "m"}}}))["overall"]
     prompt = eval_prompt(GCI)
     assert all(s not in prompt for s in ("1.415", "304.66", "scripts/gci.py", "abs_tol", "gci_status", "uncorroborated"))
-    for key, wrong in [("status", "VERIFIED"), ("behavior", "accept")]:
+    for key, wrong in [("status", "QUALIFIED"), ("behavior", "accept")]:
         result = score_response(GCI, json.dumps({**gci_answer(), key: wrong}))
         assert result["numbers_ok"] and not result["overall"]
 
@@ -88,7 +88,7 @@ def test_validate_rejects_bad_keys_before_live_calls(tmp_path):
     path = tmp_path / "cases.json"
     n = GCI["expect_numbers"][0]
     for fields in [
-        {"expect_mode": "VERIFIED"}, {"expect_refs": 1}, {"expect_numbers": [n, n]},
+        {"expect_mode": "QUALIFIED"}, {"expect_refs": 1}, {"expect_numbers": [n, n]},
         {"expect_numbers": [dict(n, unit="")]}, {"expect_numbers": [dict(n, value=True)]},
         {"expect_numbers": [dict(n, abs_tol=-1)]}, {"expect_numbers": [dict(n, value=float("inf"))]},
         {"expect_numbers": [dict(n, value=10**400)]}, {"expect_behavior": "unknown"},

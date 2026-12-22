@@ -6,7 +6,7 @@
   "summary": "Practical CAE playbook, solver field notes, and tested Python calculators for engineers working with AI coding agents across many solvers. Guides material/BC alignment, visual checkpoints, and verification checks; your CLI/API/MCP runs the solver and the engineer owns physical and release decisions.",
   "governance": {
     "checks": "SKILL.md (## Five checks before relying on a result)",
-    "status_model": ["DIAGNOSTIC", "VERIFIED"],
+    "status_model": ["DIAGNOSTIC", "QUALIFIED"],
     "solver_and_mcp_notes": "SKILL.md (## Working with a solver or MCP)"
   },
   "references_index": "references_index.json",
@@ -23,5 +23,5 @@
     { "file": "scripts/yplus.py", "summary": "y+ first-cell-height estimator for wall-bounded CFD meshing." }
   ],
   "evals": { "file": "evals/prompts.json", "cases": 23, "runner": "scripts/run_skill_evals.py" },
-  "tests": { "file": "tests/test_scripts.py", "checks": 80 }
+  "tests": { "file": "tests/test_scripts.py", "checks": 82 }
 }

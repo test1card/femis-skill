@@ -74,32 +74,35 @@ order open questions by QoI impact — no arbitrary question cap):
   raw logs out of the prompt.
 - **Compact run note** (keep beside the run, or use `scripts/run_manifest_template.json` for automation):
   ```text
-  Run: <id> | Solver: <name & version> | Status: DIAGNOSTIC / VERIFIED
-  Objective & QoI: <quantity, fixed location/region, tolerance & units>
+  Run: <id> | Solver: <name & version> | Status: DIAGNOSTIC / QUALIFIED
+  Objective & QoI: <quantity, stated purpose (absolute accuracy vs comparison), fixed location/region, tolerance & units>
   Materials & BCs: <part -> alloy + property source; key BCs/contacts & areas>
   Changes since last run: <delta only, or "initial setup">
-  Checks: units=<...>, balance=<...>, QoI=<val +/- unc (gci status)>, basis=<...>
-  Open items / next step: <what still blocks VERIFIED, if anything>
+  Checks: units=<...>, balance=<...>, QoI=<val +/- GCI or grid_span_abs & margin>, basis=<...>
+  Open items / next step: <what still blocks QUALIFIED, if anything>
   ```
 
 ## Five checks before relying on a result
 
-Every **VERIFIED** quantity must pass all five applicable checks (otherwise keep it **DIAGNOSTIC**):
+Every **QUALIFIED** quantity must pass all five applicable checks for its stated purpose (otherwise keep it **DIAGNOSTIC**):
 
 1. **Check units.** Where density matters, cross-check 1g mass or hand-calc frequency independently (`scripts/units_check.py`: `gravity_mass_check` / `check_density`). MAPDL `/UNITS` is metadata only.
 2. **Close the relevant balance** — global (`ΣF_applied + ΣR ≈ 0` and `ΣM ≈ 0` about one point in one frame within ~0.1–1% of load scale or a justified absolute tolerance when net load is zero; heat/mass/CFD imbalance < ~1% unless tighter is set) plus one physically meaningful local path check (e.g. junction heat flow or thermal-resistance ΔT scale). Inspect convergence history (iterative residuals or direct algebraic/equilibrium residual). **Exit code 0 alone proves neither.**
 3. **Track the same QoI at a fixed physical location** — fixed coordinate, fixed physical offset (St. Venant), fixed region, or ASME SCL across all grids — never *"N elements away"*. Exclude singular peaks (re-entrant corners, point loads/constraints, weld toes, crack tips): if refinement fails to plateau (monotonic rise alone does not prove a singularity), sample at a fixed physical offset, add the real fillet, or linearize along an SCL; after changing the QoI definition, re-extract across all grids.
-4. **State discretization uncertainty beside each reported QoI**, with units and tolerance. For final/critical use require the GCI checks below for mesh and, where applicable, time step. For exploration/debugging, explicitly label single-mesh limits, ZZ/SPR estimate, or last-refinement delta.
+4. **State discretization uncertainty or grid sensitivity beside each reported QoI**, matching the stated purpose (units and tolerance included):
+   - **Absolute-accuracy claim:** require `scripts/gci.py` `PASS` (`± GCI_fine`) or an independent reference solution with a justified error bound (`|f₁ − f_ref| + B_ref`).
+   - **Comparison / design-selection claim (when observed order `p` is unresolved on unstructured 3D meshes):** after passing checks 1, 2, 3, and 5 on ≥ 3 systematically refined grids (`r ≥ 1.3`), report `grid_span_abs`, separately verified iteration/view-factor/fixed-mesh sensitivity, resolved local physics, a targeted refinement or independent re-mesh check on the key risk, and the decision margin. Leave discretization error to `h → 0` explicitly unquantified — never present `F_s · span` as a proven accuracy bound, and never bypass persistent growth (`R ≥ R_crit`) or a margin smaller than grid sensitivity.
+   - **Exploration / debugging:** keep **DIAGNOSTIC** and label single-mesh limits, ZZ/SPR estimate, or last-refinement delta.
 5. **Check the physical basis.** Compare sign, scale, spatial trend, or thermal/structural resistance against an independent estimate or benchmark. Humans own load basis, material choice, idealization, contact type, and allowables. Reject edge-pinned calibration, validate on held-out data, and re-solve surrogate optima on full physics.
 
 ### Reporting status & optional independent review
 
 | Status | Meaning | Mandatory bar | Never |
 |---|---|---|---|
-| **DIAGNOSTIC** | Setup check, conflict, or incomplete evidence | State the open issue and next check | Use the number for a design decision |
-| **VERIFIED** | Evidence for the stated quantity and purpose | All **5 checks** pass + compact run note | Extend to other loads, locations, validation, or release |
+| **DIAGNOSTIC** | Setup check, defect, conflict, or incomplete evidence | State the open issue and next check | Use the number for a design decision |
+| **QUALIFIED** | Fit for the **stated purpose** (absolute accuracy or comparison) | All **5 checks** pass + compact run note; state `± GCI` (if `PASS`), reference bound, or `grid_span_abs` + margin (if comparison-only) | Claim `h → 0` accuracy without GCI/reference, or extend to other loads, locations, validation, or release |
 
-- **Independent read-only review (for critical/non-trivial VERIFIED claims):** launch a fresh read-only
+- **Independent read-only review (for critical/non-trivial QUALIFIED claims):** launch a fresh read-only
   reviewer that sees only the requirement / agreed tables, actual deck(s), raw solver logs/results, and
   calculator outputs — not the executor's chat rationale. Any unresolved blocker keeps the claim
   **DIAGNOSTIC**. If subagents are unavailable, do **not** role-play a reviewer in the same context; rely
@@ -127,7 +130,7 @@ Every **VERIFIED** quantity must pass all five applicable checks (otherwise keep
 - Use ≥3 systematically refined grids with the same QoI, finest first. Require each ratio `r = h_coarse / h_fine ≥ 1.3` for corroboration.
 - For a monotone power-law fit require `0 < R = (f₂ − f₁)/(f₃ − f₂) < R_crit = ln(r₂₁)/ln(r₃₂)`. Only equal ratios give a cutoff of 1. Zero signal leaves the order undefined.
 - Run `python scripts/gci.py h1 f1 h2 f2 h3 f3 [--formal-order P] [--grid4 h4 f4] [--abs-tol TOL] [--json]`. The fitted three-grid asymptotic ratio reduces to `|f₁/f₂|`; supply an independently justified `--formal-order P` (record the justification in the run note) and/or `--grid4 h4 f4` (`r₄₃ ≥ 1.3`) and check order agreement.
-- Require `PASS` (exit 0; `WARN`/`MARGINAL` exit 3, `INCONCLUSIVE` exits 1, `REJECT`/`FAIL` exit 2). Use `--abs-tol` in QoI units for temperature scales (K vs °C) and zero/near-zero QoIs where relative `%` is misleading or undefined.
+- Require `PASS` (exit 0; `WARN`/`MARGINAL` exit 3, `INCONCLUSIVE` exits 1, `REJECT`/`FAIL` exit 2) for a GCI-based accuracy claim. If order is unresolved, report `grid_span_abs`, fixed-mesh sensitivity, and decision margin separately (see Check 4). Use `--abs-tol` in QoI units for temperature scales (K vs °C) and zero/near-zero QoIs where relative `%` is misleading or undefined.
 - See `references/meshing-convergence.md` §5 for Richardson, safety factors, unequal ratios, and single-mesh estimators.
 
 ### Solver, connections & thermal/cryo pitfalls

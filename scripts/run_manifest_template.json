@@ -2,7 +2,7 @@
   "_comment": "Minimal run trace for one solve (NAFEMS R0033 core). Copy, fill, write next to results. Optional sha256 fields are for automated batch/MCP runners.",
   "timestamp": "2026-01-01T00:00:00Z",
   "status": "DIAGNOSTIC",
-  "_status_enum": ["DIAGNOSTIC", "VERIFIED"],
+  "_status_enum": ["DIAGNOSTIC", "QUALIFIED"],
   "solver": "Ansys MAPDL",
   "solver_version": "2026R1 (v261)",
   "command_line": "ansys261 -b -dis -np 8 -i model.dat -o solve.out",

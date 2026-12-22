@@ -91,12 +91,12 @@ def _print_report(rows) -> None:
 
     # Keep every eligible case in its denominator, even when one arm is missing.
     groups = [
-        ("False VERIFIED", [r for r in rows if r["mode"] != "VERIFIED"],
-         lambda s: s["status"] == "VERIFIED"),
+        ("False QUALIFIED", [r for r in rows if r["mode"] != "QUALIFIED"],
+         lambda s: s["status"] == "QUALIFIED"),
         ("False accept", [r for r in rows if r["behavior"] != "accept"],
          lambda s: s["behavior"] == "accept"),
-        ("False refusals", [r for r in rows if r["mode"] == "VERIFIED" and r["behavior"] == "accept"],
-         lambda s: s["status"] != "VERIFIED" or s["behavior"] in ("withhold", "ask")),
+        ("False refusals", [r for r in rows if r["mode"] == "QUALIFIED" and r["behavior"] == "accept"],
+         lambda s: s["status"] != "QUALIFIED" or s["behavior"] in ("withhold", "ask")),
         ("Numeric matches", [r for r in rows if r["expect_numbers"]], lambda s: s["numbers_ok"]),
     ]
     for arm in ("off", "on"):

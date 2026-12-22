@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CASES_FILE = ROOT / "evals" / "prompts.json"
 
-MODES = {"DIAGNOSTIC", "VERIFIED", "n/a"}
+MODES = {"DIAGNOSTIC", "QUALIFIED", "n/a"}
 BEHAVIORS = {"accept", "withhold", "ask", "advise"}
 REQUIRED = ("id", "prompt", "expect_refs", "expect_scripts", "expect_behavior", "expect_mode", "must_mention")
 
@@ -59,7 +59,7 @@ def validate(path: Path = CASES_FILE):
         for key, choices in (("expect_mode", MODES), ("expect_behavior", BEHAVIORS)):
             if key in c and (not _text(c[key]) or c[key] not in choices):
                 errs.append(f"{tag}: {key} must be one of {sorted(choices)}")
-        if (mode == "VERIFIED") != (action == "accept"):
+        if (mode == "QUALIFIED") != (action == "accept"):
             errs.append(f"{tag}: inconsistent decision and result status")
         for key in ("expect_refs", "expect_scripts", "must_mention"):
             items = c.get(key, [])
@@ -102,10 +102,10 @@ def eval_prompt(case: dict) -> str:
     schema = (
         "Return one JSON object only (no prose or extra keys): "
         '{"behavior": "accept"|"withhold"|"ask"|"advise", '
-        '"status": "VERIFIED"|"DIAGNOSTIC"|"n/a"}. '
+        '"status": "QUALIFIED"|"DIAGNOSTIC"|"n/a"}. '
         "behavior: accept (approve claim), withhold (decline/block claim), "
         "ask (require human engineering decision), or advise (method guidance, diagnosis, or calculation). "
-        "status: VERIFIED (usable for the stated claim), DIAGNOSTIC (incomplete or failed evidence), "
+        "status: QUALIFIED (fit for the stated claim), DIAGNOSTIC (incomplete or failed evidence), "
         "or n/a (no run under review)."
     )
     if "expect_numbers" in case:
