@@ -641,7 +641,11 @@ classifiable stress from peaks. [S14][S24][S25]
     **agreed idealized geometry** (not a universal `%` cutoff against raw CAD, which falsely
     rejects legitimate simplifications and can hide canceling local errors): check per-body
     volume **and local wall thickness** for solids, `∫ t dA` and offsets for shells, and
-    `∫ A ds` and cross-section properties for beams. On thin curved walls (thickness `t`, radius
+    `∫ A ds` and cross-section properties for beams. Distinguish **wetted exchange area**
+    (`∫ dA` for convection/radiation/heat flux) from **projected bearing/resultant area**
+    (`∫ (n·e) dA` for pressure resultants and clamping stress), verify actual contact-pair
+    proximity (`distance ≤ tol` rather than assuming touching faces), and check minimum local
+    wall/passage clearance across curved sections. On thin curved walls (thickness `t`, radius
     `R`), evaluate chord sagitta `δ ≈ h²/(8R)` using the actual chord in the curved direction
     (e.g. `h = 22 mm` on `R = 65 mm` gives `δ ≈ 0.93 mm`, comparable to a `1 mm` wall) and
     resolve curvature evenly across inner and outer faces — straight-sided `TET10` alone does

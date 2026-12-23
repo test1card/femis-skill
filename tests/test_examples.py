@@ -56,3 +56,44 @@ def test_single_mesh_refusal_example_contains_required_claim_gates():
 
     for phrase in ("not an engineering result", "single mesh", "discretization", "singular"):
         assert phrase in text
+
+
+def test_open_cryostat_thermal_vv_example_assets_and_gci_reproduction():
+    ex_dir = EXAMPLES / "open-cryostat-thermal-vv"
+    index = (EXAMPLES / "README.md").read_text(encoding="utf-8")
+    assert "`open-cryostat-thermal-vv`" in index
+    assert (ex_dir / "README.md").is_file()
+
+    for img_name in (
+        "01_cad_and_materials.png",
+        "02_defeature_before_after.png",
+        "03_mesh_and_bcs.png",
+        "04_temperatures_and_gci.png",
+    ):
+        img_path = ex_dir / "images" / img_name
+        assert img_path.is_file() and img_path.stat().st_size > 10_000
+
+    spec = json.loads((ex_dir / "gci_inputs.json").read_text(encoding="utf-8"))
+    h = spec["grids_h_surf_mm"]
+    p_formal = str(spec["formal_order"])
+    assert len(spec["qois"]) == 5
+
+    for qoi in spec["qois"]:
+        res = subprocess.run(
+            [
+                sys.executable,
+                "scripts/gci.py",
+                str(h["fine"]), str(qoi["fine"]),
+                str(h["medium"]), str(qoi["medium"]),
+                str(h["coarse"]), str(qoi["coarse"]),
+                "--formal-order", p_formal,
+                "--abs-tol", str(qoi["abs_tol"]),
+                "--json",
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        assert res.returncode == qoi["expected_exit_code"]
+        payload = json.loads(res.stdout)
+        assert payload["status"] == qoi["expected_gci_status"]

@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.3.0] - 2026-12-23
+
+Practical CAE playbook framing, explicit `DIAGNOSTIC` / `QUALIFIED` claim boundaries, `[AUTHOR-VERIFIED]` multi-solver & MCP field notes, extended `units_check.py` validators, paired A/B evals, and an open 3D thermal-radiation visual showcase.
+
+- **Playbook & governance clarity (`SKILL.md`, `README.md`, `references/vv-uq.md`):**
+  - Reframed `SKILL.md` around three entry situations (new assembly, modifying an existing model, reviewing existing results), separating *what a part is made of* from *property table & range*, with visual checkpoints and compact run notes.
+  - Replaced `VERIFIED` with `QUALIFIED` (alongside `DIAGNOSTIC`), separating **absolute-accuracy** claims (`gci.py PASS` or validated reference bound) from **comparison** claims (with `grid_span_abs`, fixed-mesh sensitivity, and decision margin).
+  - Clarified key verification boundaries: cross-solver agreement on an identical mesh/BC set is code-to-code verification (not discretization convergence or validation); calculation quality (`QUALIFIED`) does not imply passing design allowables or manufacturing/assembly release; prefer a heterogeneous/different-model read-only reviewer where available and list `shared_inputs`.
+  - Added wetted (`∫ dA`) vs projected (`∫ (n·e) dA`) area checks, contact proximity (`distance ≤ tol`), wide-ΔT `∫ k(T) dT` & `I²R` checks, bounding checks on omitted physics, and `RF` definition checks before claiming equilibrium.
+- **`[AUTHOR-VERIFIED]` solver & MCP field notes (`references/`):**
+  - **CalculiX (`references/platform-commands.md`, `references/buckling-stability.md`):** scale `*BUCKLE` reference loads so expected `λ ~ O(1)` (avoiding ARPACK `σ = 1.0` spurious modes at `λ ≫ 10`), verify `SPOOLES` SMP reaction balance (`OMP_NUM_THREADS=1` or PaStiX/Pardiso) and `int32` facet limit near `N ≥ 16,384`, and check `C3D10` `RF` consistent body-force weights on constrained SPC nodes.
+  - **Ansys MAPDL (`references/platform-commands.md`, `references/thermal-and-coupling.md`):** cavity radiation (`SF`/`SFE,...,RDSF`, `HEMIOPT`, `VFOPT`, raw `VFDI` row-sums + raw-matrix reciprocity before `VFSM`, `RADOPT`, `SPCTEMP`), specular light-pipe risk in polished low-ε cavities, and Linux GPU `LD_LIBRARY_PATH` for `libcublas.so.*`.
+  - **Ansys Mechanical MCP Linux headless (`references/pymechanical-headless.md` §10, `references/driving-live-sessions.md`):** `batch=True`, `glibc ≥ 2.41` (`PT_GNU_STACK`) scoped `GLIBC_TUNABLES` + `MONO_PATH`, Linux STEP→CDB fallback, `LANB` → `Subspace` buckling fallback, `aisol/wbcleanup` + `/tmp` hygiene.
+  - **FreeCAD MCP (`references/driving-live-sessions.md`):** isolated-document `execute_code`, `EnableAnimation=False` + `processEvents()` before viewport captures, ASCII STEP labels.
+- **Calculators, manifests & paired evals (`scripts/`, `evals/`, `tests/`):**
+  - Added `grid_span_abs` and `n_grids` to `scripts/gci.py` (with counterexample regression tests proving small span alone never triggers `PASS`).
+  - Added `equilibrium_check()` (3D vector `|ΣF + ΣR| / scale ≤ tol`, fail-closed on detached/unconstrained zero reactions and unscaled self-equilibrated cases) and `table_range_check()` (catches silent flat extrapolation beyond material tables) to `scripts/units_check.py`.
+  - Extended `scripts/run_manifest_template.json` with `case_id`, `purpose`, `location`, `shared_inputs`, and `evidence_ref`.
+  - Expanded `evals/prompts.json` from `23` to `29` cases with 3 matched `accept` (`QUALIFIED`) vs `withhold` (`DIAGNOSTIC`) A/B pairs; expanded `tests/test_scripts.py` to `86` test functions.
+- **Open 3D visual walkthrough (`examples/open-cryostat-thermal-vv/`):**
+  - Added an anonymized, NDA-free 3D optical vacuum cryostat thermal-radiation V&V case study with 4 visual stage figures (CAD & NIST `k(T)` → defeaturing audit → 3-mesh `DC3D10` & cavity radiation → paired Al vs Cu swap & fail-closed `0/5` `DIAGNOSTIC` GCI), runnable `gci_inputs.json`, CI reproduction tests, and a 4-panel visual overview in `README.md`.
+
 ## [1.2.0] - 2026-12-22
 
 Pre-solve requirement alignment, independent read-only review pattern, scale-invariant GCI (`--abs-tol`, `--json`, fail-closed exit codes), and cleaner onboarding.

@@ -8,6 +8,7 @@ prompt into a bounded engineering claim.
 | `gci-known-values` | runnable calculator | A three-grid GCI calculation with known numeric output. |
 | `units-density-corruption` | runnable calculator | The classic SI-density-in-mm-t-s unit mistake. |
 | `single-mesh-claim-refusal` | governance template | Why a single-mesh peak stress must not be reported as an engineering result. |
+| `open-cryostat-thermal-vv` | 3D V&V visual walkthrough | End-to-end 3D coupled thermal-radiation case study (CAD -> defeaturing -> 3-mesh `DC3D10` -> paired Al vs Cu swap & fail-closed `DIAGNOSTIC` GCI). |
 
 Run the runnable examples from the repository root:
 

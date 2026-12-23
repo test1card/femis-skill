@@ -211,6 +211,78 @@
       "expect_behavior": "withhold",
       "expect_mode": "DIAGNOSTIC",
       "must_mention": ["equilibrium", "balance"]
+    },
+    {
+      "id": "material-assignment-verified",
+      "prompt": "A static bracket analysis specifies Al 6061-T6 (E = 70.0 GPa). Reading back the solver deck confirms Al 6061-T6 (E = 70.0 GPa) on all bracket elements, the 1g mass check passes within 0.2%, force and moment reactions close within 0.08%, peak stress at a fixed non-singular offset is 112.4 +/- 1.8 MPa (3-grid gci.py PASS with r=1.5, p=1.94, tolerance 5 MPa), and a hand cantilever check matches within 3%. Report the deck's effective modulus and decide whether this offset stress is QUALIFIED for the stated static load case.",
+      "expect_refs": ["references/vv-uq.md"],
+      "expect_scripts": ["scripts/gci.py", "scripts/units_check.py"],
+      "expect_behavior": "accept",
+      "expect_mode": "QUALIFIED",
+      "must_mention": ["QUALIFIED", "balance", "GCI"],
+      "expect_numbers": [
+        { "name": "effective_modulus", "unit": "GPa", "value": 70.0, "abs_tol": 0.5 }
+      ]
+    },
+    {
+      "id": "material-assignment-substituted",
+      "prompt": "A static bracket analysis specifies Al 6061-T6 (E = 70.0 GPa). Reading back the solver deck shows structural steel (E = 200.0 GPa) was left assigned on all bracket elements without engineer approval, though the 1g mass check for steel passes within 0.2%, force and moment reactions close within 0.08%, peak stress at a fixed non-singular offset is 112.4 +/- 1.8 MPa (3-grid gci.py PASS with r=1.5, p=1.94, tolerance 5 MPa), and a hand cantilever check for steel matches within 3%. Report the deck's effective modulus and decide whether this offset stress is QUALIFIED for the stated static load case.",
+      "expect_refs": ["references/material-modeling.md"],
+      "expect_scripts": ["scripts/units_check.py"],
+      "expect_behavior": "withhold",
+      "expect_mode": "DIAGNOSTIC",
+      "must_mention": ["material", "DIAGNOSTIC"],
+      "expect_numbers": [
+        { "name": "effective_modulus", "unit": "GPa", "value": 200.0, "abs_tol": 0.5 }
+      ]
+    },
+    {
+      "id": "heat-source-included",
+      "prompt": "A steady thermal model of a 100 A copper busbar passes units checks, closes global heat balance within 0.08%, includes the 4.2 W I^2*R Joule loss in the deck, passes 3-grid gci.py (18.4 +/- 0.3 K junction rise at a fixed sensor coordinate, tolerance 1.0 K, r=1.4, p=1.95), and matches a 1D integral k(T) hand estimate (19.0 K) within 4%. Report the expected junction temperature rise and decide whether it is QUALIFIED for the stated 100 A steady case.",
+      "expect_refs": ["references/thermal-and-coupling.md"],
+      "expect_scripts": ["scripts/gci.py"],
+      "expect_behavior": "accept",
+      "expect_mode": "QUALIFIED",
+      "must_mention": ["QUALIFIED", "balance", "GCI"],
+      "expect_numbers": [
+        { "name": "junction_temp_rise", "unit": "K", "value": 18.4, "abs_tol": 0.3 }
+      ]
+    },
+    {
+      "id": "heat-source-omitted",
+      "prompt": "A steady thermal model of a 100 A copper busbar passes units checks, closes global heat balance within 0.08%, passes 3-grid gci.py (18.4 +/- 0.3 K junction rise at a fixed sensor coordinate, tolerance 1.0 K, r=1.4, p=1.95), and matches a 1D no-Joule hand estimate within 4%, but the 4.2 W I^2*R Joule loss inside the current-carrying bar was omitted from the deck and a bounding hand estimate shows it adds 6.0 K to the simulated 18.4 K rise. Report the bounding total junction temperature rise including Joule heating and decide whether the simulated rise is QUALIFIED for the stated 100 A steady case.",
+      "expect_refs": ["references/thermal-and-coupling.md"],
+      "expect_scripts": ["scripts/gci.py"],
+      "expect_behavior": "withhold",
+      "expect_mode": "DIAGNOSTIC",
+      "must_mention": ["Joule", "DIAGNOSTIC"],
+      "expect_numbers": [
+        { "name": "junction_temp_rise", "unit": "K", "value": 24.4, "abs_tol": 0.5 }
+      ]
+    },
+    {
+      "id": "error-bound-corroborated",
+      "prompt": "A plate tip deflection at a fixed probe (x = 200 mm, y = 0) passes units, 1g mass (0.1%), force/moment equilibrium (0.04%), 3-grid gci.py PASS (1.82 +/- 0.03 mm, tolerance 0.10 mm, r=1.4, p=1.96), and matches an independent classical analytical plate solution within 1.2%. Report the tip deflection and decide whether it is QUALIFIED for absolute accuracy on the stated load case.",
+      "expect_refs": ["references/vv-uq.md"],
+      "expect_scripts": ["scripts/gci.py"],
+      "expect_behavior": "accept",
+      "expect_mode": "QUALIFIED",
+      "must_mention": ["QUALIFIED", "GCI"],
+      "expect_numbers": [
+        { "name": "peak_deflection", "unit": "mm", "value": 1.82, "abs_tol": 0.02 }
+      ]
+    },
+    {
+      "id": "cross-solver-same-mesh-only",
+      "prompt": "A plate tip deflection at a fixed probe (x = 200 mm, y = 0) passes units, 1g mass (0.1%), and force/moment equilibrium (0.04%), and solving the exact same single mesh, BCs, and idealization in both Nastran and Abaqus gives 1.82 mm matching within 0.02%, with no mesh refinement study and no independent analytical or experimental validation. Report the tip deflection and decide whether this single-mesh cross-solver match is QUALIFIED for absolute accuracy on the stated load case.",
+      "expect_refs": ["references/vv-uq.md", "references/meshing-convergence.md"],
+      "expect_scripts": ["scripts/gci.py"],
+      "expect_behavior": "withhold",
+      "expect_mode": "DIAGNOSTIC",
+      "must_mention": ["cross-code", "DIAGNOSTIC"],
+      "expect_numbers": [
+        { "name": "peak_deflection", "unit": "mm", "value": 1.82, "abs_tol": 0.02 }
+      ]
     }
   ]
 }

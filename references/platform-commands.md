@@ -12,7 +12,7 @@ Conventions: MAPDL commands UPPERCASE; PyMAPDL = `mapdl.<cmd>(...)` snake-case m
 | Batch run (no GUI) | `ansys251 -b -i input.dat -o out.out -j jobname` (`-b` batch, `-i/-o` in/out, `-j` jobname) |
 | Shared-memory cores | `-np N` |
 | Distributed (DMP, MPI) | `-dis -np N` (preferred for large; SPARSE & PCG run fully distributed) |
-| GPU | `-acc nvidia -na 1` |
+| GPU | `-acc nvidia -na 1` — on Linux, include `<ansys_inc>/vNNN/lib/linx64/gpu/nvidia` in `LD_LIBRARY_PATH` so `libcublas.so.*` resolves `[AUTHOR-VERIFIED]` |
 | PyMAPDL launch | `from ansys.mapdl.core import launch_mapdl; mapdl = launch_mapdl(nproc=8, additional_switches='-dis')` |
 
 ### A.2 Equation solver — `EQSLV, Lab, TOLER, MULT`
@@ -57,6 +57,7 @@ Conventions: MAPDL commands UPPERCASE; PyMAPDL = `mapdl.<cmd>(...)` snake-case m
 | Reference temp / CTE | `TREF`; `MP,ALPX`/`MP,CTEX`; offset `TOFFST`; `STEF` |
 | Convection / radiation BC | **SURF151/152** surface-effect elements (`ESURF` on faces): convection `SF,,CONV` (temp-dependent film via table); **radiation to a space/extra node** via `MP,EMIS` + form factor `FORMF` + `STEF`/`SBCONST` (KEYOPT extra/space-node); link FLUID116 for bulk T |
 | Thermal loads (APDL) | surface: `SF`/`SFE` (convection `CONV`, heat flux `HFLUX`); body: `BF`/`BFE` (heat-gen `HGEN`); time/temp-dependent via `%TABLE%` (e.g. `SFE,ALL,,HFLUX,,%HFLUX_TAB%`). Apply on a selected set (`NSEL`/`ESEL`) then `ALLSEL` |
+| Cavity radiation (enclosure) | `SF,Nlist,RDSF,...` / `SFE,elem,face,RDSF,...` + `HEMIOPT` + `VFOPT` + `RADOPT` + `SPCTEMP`; inspect raw row-sums (`VFDI`) and verify reciprocity `A_i F_ij = A_j F_ji` separately on the raw view-factor matrix **before** `VFSM` smoothing, and verify balance `<0.5%` under resolution refinement `[AUTHOR-VERIFIED]` |
 | T-dependent props (APDL) | `MPTEMP` (temp table, ≤100 pts) → `MPDATA,KXX`/`C`/`DENS,…` per temp; or `TB,THERM`. **Beyond the table ends ANSYS uses CONSTANT (flat) extrapolation** → extend the table through the full T-range (critical for cryogenic `k(T)`/`cp(T)`) |
 
 ### A.6 Postprocessing & result files
@@ -194,7 +195,7 @@ All of these run **fully headless** (no GUI) from a text input file — the agen
 |---|---|---|
 | **code_aster** | `bin/run_aster file.export` (the `.export` lists mesh/command/result files); modern Python API `import code_aster` `[DOCS-ONLY]` | `run_aster` (and the older `as_run`) drive the study from the `.export`. The `import code_aster` module API is the modern replacement for `as_run` scripting — **verify it exists in your release**. Primary distribution is now Salome-Meca **Apptainer `.sif`**. |
 | **Elmer** | `ElmerSolver case.sif` (single); `ElmerSolver_mpi` + `mpirun -np N` for parallel | The `.sif` (Solver Input File) is the plain-text case. Mesh first with `ElmerGrid`. `ElmerGUI` is optional/GUI-only. |
-| **CalculiX** | solver `ccx jobname` (**no `.inp` extension** — it appends it); pre/post `cgx -b f.fbd` (batch) | `ccx jobname` reads `jobname.inp`, writes `jobname.frd`/`.dat`. `cgx -b file.fbd` runs CGX in **batch** against an FBD command file (use `-bg` for a background/no-window variant — verify per build). |
+| **CalculiX** | solver `ccx jobname` (**no `.inp` extension** — it appends it); pre/post `cgx -b f.fbd` (batch) | `ccx jobname` reads `jobname.inp`, writes `jobname.frd`/`.dat`. `cgx -b file.fbd` runs CGX in **batch** against an FBD command file (use `-bg` for a background/no-window variant — verify per build). **Field notes `[AUTHOR-VERIFIED]`:** (1) `*BUCKLE` uses ARPACK shift `σ=1.0`, which can return spurious `λ≈1` modes when the true critical factor is `λ ≫ 10` — scale the reference load so expected `λ ~ O(1)` (`0.5–5`) and verify the mode shape/harmonic; (2) on `SPOOLES` builds, multithreaded SMP can show `~1%` reaction imbalance (re-check with `OMP_NUM_THREADS=1` or use PaStiX/Pardiso) and dense radiation cavities near `N ≥ 16,384` facets can hit `int32` matrix-size overflow; (3) `*NODE PRINT, RF` on quadratic `C3D10` under body forces (`GRAV`/`DLOAD`) includes consistent nodal loads on constrained SPC nodes (`−1/20` corner, `+1/5` mid-edge weights) — confirm what `RF` includes before comparing against `ΣF`. |
 | **SU2** | `SU2_CFD config.cfg`; parallel `mpirun -np N SU2_CFD config.cfg`; Python `import pysu2` `[DOCS-ONLY]` | `config.cfg` is the case. `pysu2` is the in-memory Python wrapper (built with the `-Denable-pywrapper=true` Meson option) for co-simulation/control — **verify it was compiled into your build**. |
 | **FEniCSx** | `import dolfinx` (pure Python — run with `python script.py`, parallel `mpirun -np N python script.py`) | No CLI solver; the model **is** the Python script. Legacy FEniCS used `import dolfin`; FEniCSx is `import dolfinx` — confirm which generation is installed. |
 | **MOOSE** | `./<app>-opt -i input.i`; parallel `mpiexec -n N ./<app>-opt -i input.i` | Each MOOSE app is a compiled executable (`-opt` = optimized build; `-dbg` = debug). `input.i` is the HIT/GetPot input. Add `--n-threads=N` for hybrid MPI+threads. |

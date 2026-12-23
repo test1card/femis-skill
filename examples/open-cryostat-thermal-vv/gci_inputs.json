@@ -1,0 +1,66 @@
+{
+  "description": "Three-mesh coupled thermal-radiation QoIs (Al 6061-T6 nominal Stage-1 shield, Gmsh DC3D10 + CalculiX 2.23) for reproducing the DIAGNOSTIC GCI verdicts with scripts/gci.py.",
+  "grids_h_surf_mm": {
+    "fine": 8.2765,
+    "medium": 10.7694,
+    "coarse": 14.0943
+  },
+  "formal_order": 2.0,
+  "qois": [
+    {
+      "name": "T_s1_cap_center",
+      "units": "K",
+      "fine": 62.104339,
+      "medium": 62.015866,
+      "coarse": 61.938429,
+      "abs_tol": 0.25,
+      "expected_gci_status": "REJECT",
+      "expected_exit_code": 2,
+      "femis_status": "DIAGNOSTIC"
+    },
+    {
+      "name": "T_s1_ap_rim",
+      "units": "K",
+      "fine": 58.102452,
+      "medium": 58.032351,
+      "coarse": 57.886701,
+      "abs_tol": 0.25,
+      "expected_gci_status": "MARGINAL",
+      "expected_exit_code": 3,
+      "femis_status": "DIAGNOSTIC"
+    },
+    {
+      "name": "Q_s1_total_W",
+      "units": "W",
+      "fine": 6.988713,
+      "medium": 6.983253,
+      "coarse": 6.969832,
+      "abs_tol": 0.15,
+      "expected_gci_status": "MARGINAL",
+      "expected_exit_code": 3,
+      "femis_status": "DIAGNOSTIC"
+    },
+    {
+      "name": "T_s2_plate_sample",
+      "units": "K",
+      "fine": 5.395181,
+      "medium": 5.396310,
+      "coarse": 5.397224,
+      "abs_tol": 0.05,
+      "expected_gci_status": "REJECT",
+      "expected_exit_code": 2,
+      "femis_status": "DIAGNOSTIC"
+    },
+    {
+      "name": "Q_s2_total_W",
+      "units": "W",
+      "fine": 2.443235,
+      "medium": 2.442728,
+      "coarse": 2.437922,
+      "abs_tol": 0.02,
+      "expected_gci_status": "MARGINAL",
+      "expected_exit_code": 3,
+      "femis_status": "DIAGNOSTIC"
+    }
+  ]
+}

@@ -89,7 +89,7 @@
     {
       "file": "references/meshing-convergence.md",
       "title": "Meshing, Element Technology, and Mesh Convergence — Practitioner Brief",
-      "lines": 857
+      "lines": 861
     },
     {
       "file": "references/ml-surrogates-and-rom.md",
@@ -109,7 +109,7 @@
     {
       "file": "references/platform-commands.md",
       "title": "CAE Platform Cheat-Sheet: Practice → Command/API",
-      "lines": 240
+      "lines": 241
     },
     {
       "file": "references/provenance-coverage.md",
@@ -119,7 +119,7 @@
     {
       "file": "references/pymechanical-headless.md",
       "title": "PyMechanical / Workbench headless automation — debugged gotchas",
-      "lines": 122
+      "lines": 130
     },
     {
       "file": "references/software-landscape.md",
@@ -139,7 +139,7 @@
     {
       "file": "references/thermal-and-coupling.md",
       "title": "Thermal & Coupled Thermo-Mechanical Analysis — Practitioner Brief",
-      "lines": 414
+      "lines": 420
     },
     {
       "file": "references/thermal-contact-resistance.md",
@@ -154,7 +154,7 @@
     {
       "file": "references/vv-uq.md",
       "title": "Verification, Validation, Uncertainty Quantification & Simulation Governance — Practitioner Brief",
-      "lines": 342
+      "lines": 344
     }
   ]
 }

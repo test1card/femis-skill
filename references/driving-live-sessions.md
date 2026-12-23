@@ -106,11 +106,11 @@ Each driver has a quirk that silently returns nothing if you ignore it:
 | Tool | MCP / Live / Headless entry point | Capability scope & notes |
 |---|---|---|
 | **Ansys MAPDL** | `ansys/pymapdl-mcp` · `launch_mapdl(nproc=8, additional_switches='-dis')` · `ansysNNN -b` | Pre/solve/post; fully headless; `*SET` params & `.rst`/`.rth` access |
-| **Ansys Mechanical** | `ansys/pymechanical-mcp` · `App()` (embedded) · `launch_mechanical(batch=False)` | Pre/solve/post; `run_python_script` returns last statement only |
+| **Ansys Mechanical** | `ansys/pymechanical-mcp` · `App()` (embedded) · `launch_mechanical(batch=True)` (headless Linux) / `batch=False` (GUI) | Pre/solve/post; `run_python_script` returns last statement only; see `pymechanical-headless.md` §10 for Linux `glibc`/MainWin notes `[AUTHOR-VERIFIED]` |
 | **Ansys Fluent** | `ansys/pyfluent-mcp` · `launch_fluent(ui_mode='no_gui', mode='solver')` · `fluent -g -i` | Pre/solve/post; TUI journals + PyFluent settings API |
 | **Ansys Workbench / PyDPF** | `launch_workbench(show_gui=False)` · `runwb2 -B -R x.wbjn` · `dpf.Model('file.rst')` | Match `ansys-dpf-core` to server version; scope time/body |
 | **Siemens NX / Simcenter** | Community MCPs (`DreamEnding/NX_MCP`, `skyf0l/siemens-nx-mcp` for CAD/NX; `RHerAle/starccm-mcp` for STAR-CCM+) · `run_journal.exe` · `nastran` | Scope differs per repo (CAD vs CFD vs Nastran); pre-seed `.sim` when NX CAE batch templates fail |
-| **FreeCAD / Open-Source CAE** | `neka-nat/freecad-mcp`, `sandraschi/freecad-mcp` (CAD/STEP) · Gmsh / `ccx` / `ElmerSolver` / `pvbatch` | STEP inspection, surgical defeaturing, Linux batch solves & post |
+| **FreeCAD / Open-Source CAE** | `neka-nat/freecad-mcp`, `sandraschi/freecad-mcp` (CAD/STEP) · Gmsh / `ccx` / `ElmerSolver` / `pvbatch` | STEP inspection, surgical defeaturing, Linux batch solves & post. **FreeCAD MCP `[AUTHOR-VERIFIED]`:** prefer `execute_code` (`Part` API) in an isolated document (preserving open user docs) over primitive-by-primitive `create_object`; set `EnableAnimation=False` + `processEvents()` before `get_view`/`saveImage()` to avoid mid-transition near-plane clipping; use ASCII labels for clean OCCT STEP export |
 | **COMSOL** | JPype/Java API · `comsol batch -inputfile` / `comsolbatch.exe` | Pre/solve/post; see `references/comsol.md` |
 
 ## See also

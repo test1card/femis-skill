@@ -65,13 +65,16 @@ below, which is counter-intuitive.
 
 ## 3. Boundary conditions: conduction / convection / radiation
 
-- **Conduction** — interior physics; the conductivity matrix. Across joints use a **thermal
-  contact conductance** (§6), not perfect bonding, unless verified.
+- **Conduction** — interior physics; the conductivity matrix. Across wide temperature spans
+  where `k(T)` varies nonlinearly, hand-check conduction with the integral
+  `Q = (A/L) ∫ k(T) dT` rather than single-point `k(T_ref)·ΔT`, and separate contact drops
+  across joints via a **thermal contact conductance** (§6), not perfect bonding, unless verified.
 - **Convection** — `q'' = h·(T − T∞)`. Supply h (often T- and orientation-dependent);
   in vacuum/space, **convection ≈ 0** — radiation dominates.
 - **Radiation** — see §4. The nonlinear, error-prone BC.
 - **Applied flux / sources** — solar, internal dissipation, heater power. Distinguish
-  **absorbed solar (α·G)** from re-emitted IR.
+  **absorbed solar (α·G)** from re-emitted IR, and include lead/wiring `I²R` Joule heat
+  entering the controlled body when power feeds cross thermal links.
 
 ---
 
@@ -105,8 +108,11 @@ solution** and converges slowly. Get the bookkeeping right first, then help conv
   accurate but slower and noisy (error ∝ 1/√N rays). Thermal Desktop / RadCAD writes
   exchange factors (RADKs) consumed by SINDA.
 - **Progressive radiosity** — faster, deterministic, gray-diffuse; good first pass.
-- **Hemicube / analytic** (Ansys Mechanical) — raise hemicube/ray resolution until row-sums
-  and ΔF converge.
+- **Hemicube / analytic** (Ansys Mechanical / MAPDL) — vary hemicube/ray resolution
+  (`HEMIOPT`/rays) **separately from iterative tolerances** until raw unsmoothed balance is
+  `<0.5%` and the QoI stabilizes `[AUTHOR-VERIFIED]`. In polished, low-emissivity cavities
+  (`ε ≲ 0.05–0.1`), gray-diffuse radiosity can under-predict specular light-pipe shunting
+  between hot and cold openings — flag specular risk or verify with ray tracing.
 
 **Convergence aids (in priority order):**
 1. **Ramp loads** and use small increments / substeps (radiation is nonlinear — default

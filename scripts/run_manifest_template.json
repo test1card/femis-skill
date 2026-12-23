@@ -11,12 +11,23 @@
   "result_path": "model.rth",
   "result_sha256": null,
   "units": "SI (m, kg, s, K, N, Pa, W)",
+  "case_id": "case_01_nominal",
+  "purpose": "absolute_accuracy",
   "basis": {
     "requirement": "Thermal specification §2, heat sink on x = 0 m",
     "model_evidence": "Prescribed-temperature nodes have x = 0 m in global coordinates",
-    "independent_check": "Uniform heating expects peak temperature at the opposite insulated face"
+    "independent_check": "Uniform heating expects peak temperature at the opposite insulated face",
+    "shared_inputs": ["geometry_step", "material_table"],
+    "evidence_ref": "solve.out"
   },
-  "qoi": { "name": "peak_temperature", "value": null, "units": "K", "error_bound": null, "tolerance": null },
+  "qoi": {
+    "name": "peak_temperature",
+    "location": "x = 0.100 m, y = 0.000 m, z = 0.000 m",
+    "value": null,
+    "units": "K",
+    "error_bound": null,
+    "tolerance": null
+  },
   "gates_passed": [],
   "gates_open": ["units", "connectivity", "heat_balance", "mesh_independence_GCI"],
   "independent_review": "not_performed",

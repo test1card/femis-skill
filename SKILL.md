@@ -8,7 +8,7 @@ description: >-
   Simcenter, CalculiX, Elmer, and Thermal Desktop.
 license: Apache-2.0
 metadata:
-  version: "1.2.0"
+  version: "1.3.0"
 ---
 
 # FEM / CAE — practical playbook (structural · thermal · CFD · multiphysics)
@@ -50,7 +50,10 @@ order open questions by QoI impact — no arbitrary question cap):
    - Add a defeaturing row whenever simplifying geometry changes a load path, thermal path, contact area, or
      radiation view (note overlaps/interferences may be intentional).
    - Before launch, check the actual tagged faces, side/normal, total area, load integral, axis, sign, units,
-     and material orientation against an independent target. If the actual model conflicts with the spec,
+     and material orientation against an independent target. Distinguish wetted/exchange area (`∫ dA`) from
+     projected bearing/resultant area (`∫ (n·e) dA`), confirm actual contact proximity (`distance ≤ tol` —
+     zero interference does not prove mechanical or thermal support), and measure critical local clearance
+     or passage on the mesh against the agreed idealization. If the actual model conflicts with the spec,
      show both and pause before launching an expensive solve.
 
 ## Working with a solver or MCP
@@ -74,37 +77,39 @@ order open questions by QoI impact — no arbitrary question cap):
   raw logs out of the prompt.
 - **Compact run note** (keep beside the run, or use `scripts/run_manifest_template.json` for automation):
   ```text
-  Run: <id> | Solver: <name & version> | Status: DIAGNOSTIC / QUALIFIED
+  Run: <id / case_id> | Solver: <name & version> | Status: DIAGNOSTIC / QUALIFIED
   Objective & QoI: <quantity, stated purpose (absolute accuracy vs comparison), fixed location/region, tolerance & units>
   Materials & BCs: <part -> alloy + property source; key BCs/contacts & areas>
   Changes since last run: <delta only, or "initial setup">
-  Checks: units=<...>, balance=<...>, QoI=<val +/- GCI or grid_span_abs & margin>, basis=<...>
-  Open items / next step: <what still blocks QUALIFIED, if anything>
+  Checks: units=<...>, balance=<...>, QoI=<val +/- GCI or grid_span_abs & margin>, basis=<...>, shared_inputs=<...>
+  Open items / next step: <what still blocks QUALIFIED, or reviewer model & what the check cannot expose>
   ```
 
 ## Five checks before relying on a result
 
 Every **QUALIFIED** quantity must pass all five applicable checks for its stated purpose (otherwise keep it **DIAGNOSTIC**):
 
-1. **Check units.** Where density matters, cross-check 1g mass or hand-calc frequency independently (`scripts/units_check.py`: `gravity_mass_check` / `check_density`). MAPDL `/UNITS` is metadata only.
-2. **Close the relevant balance** — global (`ΣF_applied + ΣR ≈ 0` and `ΣM ≈ 0` about one point in one frame within ~0.1–1% of load scale or a justified absolute tolerance when net load is zero; heat/mass/CFD imbalance < ~1% unless tighter is set) plus one physically meaningful local path check (e.g. junction heat flow or thermal-resistance ΔT scale). Inspect convergence history (iterative residuals or direct algebraic/equilibrium residual). **Exit code 0 alone proves neither.**
+1. **Check units & property ranges.** Where density matters, cross-check 1g mass or hand-calc frequency independently (`scripts/units_check.py`: `gravity_mass_check` / `check_density` / `table_range_check` / `equilibrium_check`). MAPDL `/UNITS` is metadata only.
+2. **Close the relevant balance** — global (`ΣF_applied + ΣR ≈ 0` and `ΣM ≈ 0` about one point in one frame within ~0.1–1% of load scale or a justified absolute tolerance when net load is zero; heat/mass/CFD imbalance < ~1% unless tighter is set) plus one physically meaningful local path check (e.g. junction heat flow or thermal-resistance ΔT scale). Inspect convergence history (iterative residuals or direct algebraic/equilibrium residual). On a balance failure or unstable eigenmode, verify the solver's output definition (e.g. body-force terms in `RF`) and re-run on the unchanged model varying **one** numerical parameter at a time; compare input drift and numerical scatter against the grid delta and decision margin. **Exit code 0 alone proves neither.**
 3. **Track the same QoI at a fixed physical location** — fixed coordinate, fixed physical offset (St. Venant), fixed region, or ASME SCL across all grids — never *"N elements away"*. Exclude singular peaks (re-entrant corners, point loads/constraints, weld toes, crack tips): if refinement fails to plateau (monotonic rise alone does not prove a singularity), sample at a fixed physical offset, add the real fillet, or linearize along an SCL; after changing the QoI definition, re-extract across all grids.
 4. **State discretization uncertainty or grid sensitivity beside each reported QoI**, matching the stated purpose (units and tolerance included):
    - **Absolute-accuracy claim:** require `scripts/gci.py` `PASS` (`± GCI_fine`) or an independent reference solution with a justified error bound (`|f₁ − f_ref| + B_ref`).
    - **Comparison / design-selection claim (when observed order `p` is unresolved on unstructured 3D meshes):** after passing checks 1, 2, 3, and 5 on ≥ 3 systematically refined grids (`r ≥ 1.3`), report `grid_span_abs`, separately verified iteration/view-factor/fixed-mesh sensitivity, resolved local physics, a targeted refinement or independent re-mesh check on the key risk, and the decision margin. Leave discretization error to `h → 0` explicitly unquantified — never present `F_s · span` as a proven accuracy bound, and never bypass persistent growth (`R ≥ R_crit`) or a margin smaller than grid sensitivity.
    - **Exploration / debugging:** keep **DIAGNOSTIC** and label single-mesh limits, ZZ/SPR estimate, or last-refinement delta.
-5. **Check the physical basis.** Compare sign, scale, spatial trend, or thermal/structural resistance against an independent estimate or benchmark. Humans own load basis, material choice, idealization, contact type, and allowables. Reject edge-pinned calibration, validate on held-out data, and re-solve surrogate optima on full physics.
+5. **Check the physical basis.** Compare sign, scale, spatial trend, or thermal/structural resistance against an independent estimate or benchmark. For any omitted path, source, or idealization that could shift the QoI, run an independent bounding estimate at operating load (e.g. `∫k(T)dT`, `I²R`, contact drop); if the bound can change the decision, keep the result **DIAGNOSTIC**. Humans own load basis, material choice, idealization, contact type, and allowables. Reject edge-pinned calibration, validate on held-out data, and re-solve surrogate optima on full physics.
 
 ### Reporting status & optional independent review
 
 | Status | Meaning | Mandatory bar | Never |
 |---|---|---|---|
 | **DIAGNOSTIC** | Setup check, defect, conflict, or incomplete evidence | State the open issue and next check | Use the number for a design decision |
-| **QUALIFIED** | Fit for the **stated purpose** (absolute accuracy or comparison) | All **5 checks** pass + compact run note; state `± GCI` (if `PASS`), reference bound, or `grid_span_abs` + margin (if comparison-only) | Claim `h → 0` accuracy without GCI/reference, or extend to other loads, locations, validation, or release |
+| **QUALIFIED** | Fit for the **stated purpose** (absolute accuracy or comparison) | All **5 checks** pass + compact run note bound to case, location, load & purpose; state `± GCI` (if `PASS`), reference bound, or `grid_span_abs` + margin (if comparison-only) | Claim `h → 0` accuracy without GCI/reference, treat same-mesh cross-solver agreement as grid convergence or validation, conflate calculation quality with passing an allowable, or certify assembly kinematics, DFM, component ratings, or release |
 
 - **Independent read-only review (for critical/non-trivial QUALIFIED claims):** launch a fresh read-only
-  reviewer that sees only the requirement / agreed tables, actual deck(s), raw solver logs/results, and
-  calculator outputs — not the executor's chat rationale. Any unresolved blocker keeps the claim
+  reviewer — preferring a different model family/provider when available to reduce correlated blind
+  spots — that sees only the requirement / agreed tables, actual deck(s), raw solver logs/results, and
+  calculator outputs (not the executor's chat rationale). Record the reviewer model, shared inputs, and
+  which errors the check cannot expose in the run note. Any unresolved blocker keeps the claim
   **DIAGNOSTIC**. If subagents are unavailable, do **not** role-play a reviewer in the same context; rely
   on deterministic scripts and state that no independent review was performed.
 
@@ -140,7 +145,7 @@ Every **QUALIFIED** quantity must pass all five applicable checks for its stated
 - **Thermal & cryogenic traps:**
   - **Vacuum/cryo contact:** gas path vanishes (`h_g → 0`); `h_c` drops ~1 order from ~200 K to ~20 K and rises with contact pressure — never assume perfect contact.
   - **MAPDL `CONTA174 KEYOPT(1)=0`:** reusing structural contacts in a thermal solve is **thermally inert** (zero conduction, bodies stay at initial T) → author thermal contacts fresh or set `KEYOPT(1)=2` (`references/ansys-thermal-contact-pitfalls.md`).
-  - **Cryo thermal strain:** use integrated **∫α(T)dT** (secant CTE with explicit `TREF`), never flat room-temperature extrapolation.
+  - **Wide-ΔT properties & Joule heating:** use integrated **∫α(T)dT** (secant CTE with explicit `TREF`) and integrated **∫k(T)dT** across wide ΔT (never point-evaluated `k(T_end)`), plus `I²R` losses in current-carrying paths.
   - **Steep `cp(T)` / phase change:** use enthalpy + **`THOPT,FULL`** (not Quasi) nonlinear thermal formulation.
   - **Transient Δt lower oscillation limit:** beside the `Fo = αΔt/L²` accuracy bound, too-small `Δt` on a coarse mesh triggers spatial oscillation in Crank–Nicolson/θ-schemes → **refine the mesh, do not shrink Δt** (backward-Euler default).
 
@@ -201,7 +206,7 @@ Every **QUALIFIED** quantity must pass all five applicable checks for its stated
 | Contact edits don't change result | Mesh not rebuilt (contacts are mesh) | Element count before/after | `ClearGeneratedData()` then `GenerateMesh()` |
 | Peak stress rises with refinement | Singularity | Refine ×2–3 → no plateau | Read away / add fillet / sub-model / ASME linearize |
 | CFD residuals low, answer wrong | Integrated quantities still drifting | Monitor drag / `ṁ` / imbalance | Run to integral plateau + imbalance < 1% |
-| Balance fails (`FSUM` ≠ applied) | Under/over-constraint, lost contact | Check SPC forces & contact status | Fix BC / contact before quoting any stress |
+| Balance fails or eigenmode unstable | Under/over-constraint, lost contact, `RF` definition, or solver numerics | Check `RF` definition, contacts, and repeat changing one solver setting | Fix BC/contact, verify `RF` body-force terms, scale load or switch solver |
 | PyDPF empty result on valid `.rst` | `ansys-dpf-core` ↔ server mismatch | Check mesh non-empty | Match versions; `/FCOMP,RST,0` |
 | Negative/zero pivot | RBM / lost contact / bad props | `CNCHECK`; check constraints | Constrain DOF; seat/stabilize contact; fix props |
 | Contact chatter (flips every iter) | Penalty too stiff / no damping | Watch contact-status history | Lower `FKN`, add stabilization damping, tune pinball |

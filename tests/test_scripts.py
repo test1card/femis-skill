@@ -587,6 +587,101 @@ def test_units_nearest_system_identifies_si():
     assert name == "SI-m"
 
 
+def test_units_equilibrium_check_balanced_and_unbalanced():
+    # Static equilibrium: F + R = 0 within 1%.
+    assert units_check.equilibrium_check((100.0, -50.0, -200.0), (-99.8, 50.1, 199.9)).startswith("OK")
+    # Sign error (F and R same sign -> residual 2*|F|): FAIL.
+    assert units_check.equilibrium_check((0.0, 0.0, -98.1), (0.0, 0.0, -98.1)).startswith("FAIL")
+    # Unconstrained / detached body (zero reaction under nonzero load): FAIL.
+    out_detached = units_check.equilibrium_check((0.0, 0.0, -100.0), (0.0, 0.0, 0.0))
+    assert out_detached.startswith("FAIL")
+    assert "zero reaction" in out_detached
+
+
+def test_units_equilibrium_check_self_equilibrated_and_validation():
+    # Self-equilibrated load (|F| = 0 or roundoff noise) with explicit positive load_scale:
+    # must be continuous across R = 0 and small R (no detached-body discontinuity).
+    assert units_check.equilibrium_check((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), load_scale=100.0).startswith("OK")
+    assert units_check.equilibrium_check((1e-12, 0.0, 0.0), (0.0, 0.0, 0.0), load_scale=100.0).startswith("OK")
+    assert units_check.equilibrium_check((1e-12, 0.0, 0.0), (1e-15, 0.0, 0.0), load_scale=100.0).startswith("OK")
+    assert units_check.equilibrium_check((0.0, 0.0, 0.0), (0.05, -0.02, 0.01), load_scale=100.0).startswith("OK")
+    assert units_check.equilibrium_check((0.0, 0.0, 0.0), (2.0, 0.0, 0.0), load_scale=100.0).startswith("FAIL")
+    # Extreme magnitudes must not falsely pass via square overflow (1e154) or underflow (1e-200).
+    assert units_check.equilibrium_check((1e154, 1e154, 0.0), (-1e154, -1e154, 1e154)).startswith("FAIL")
+    assert units_check.equilibrium_check((1e-200, 0.0, 0.0), (1e-200, 0.0, 0.0), load_scale=1e-200).startswith("FAIL")
+    # Zero applied load with nonzero reaction and no load_scale -> FAIL.
+    assert units_check.equilibrium_check((0.0, 0.0, 0.0), (1.0, 0.0, 0.0)).startswith("FAIL")
+    # Both zero without load_scale -> ValueError (fail-closed).
+    with pytest.raises(ValueError):
+        units_check.equilibrium_check((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+    # Invalid shapes / non-finite / booleans -> ValueError.
+    with pytest.raises(ValueError):
+        units_check.equilibrium_check((1.0, 2.0), (-1.0, -2.0, 0.0))
+    with pytest.raises(ValueError):
+        units_check.equilibrium_check((float("nan"), 0.0, 0.0), (0.0, 0.0, 0.0))
+    with pytest.raises(ValueError):
+        units_check.equilibrium_check((True, 0.0, 0.0), (-1.0, 0.0, 0.0))
+    with pytest.raises(ValueError):
+        units_check.equilibrium_check((10.0, 0.0, 0.0), (-10.0, 0.0, 0.0), load_scale=-1.0)
+
+
+def test_units_table_range_check_bounds_and_extrapolation():
+    assert units_check.table_range_check(4.0, 300.0, 4.1, 295.0).startswith("OK")
+    assert units_check.table_range_check(4.0, 300.0, 4.0, 300.0).startswith("OK")
+    # Exact large-integer comparison (no float64 or Decimal-context precision loss).
+    assert units_check.table_range_check(0, 2**53, 0, 2**53 + 1).startswith("FAIL")
+    assert units_check.table_range_check(0, 10**29 - 1, 0, 10**29).startswith("FAIL")
+    import decimal
+    with decimal.localcontext() as ctx:
+        ctx.prec = 4
+        assert units_check.table_range_check(4, 299.96, 4, 300).startswith("FAIL")
+        assert units_check.table_range_check(4, 299.96, 4, 300, tol=0.01).startswith("FAIL")
+    # Undershoot and overshoot both fail cleanly.
+    low = units_check.table_range_check(20.0, 300.0, 4.1, 295.0)
+    assert low.startswith("FAIL") and "below min" in low
+    high = units_check.table_range_check(4.0, 300.0, 4.1, 350.0)
+    assert high.startswith("FAIL") and "above max" in high
+    both = units_check.table_range_check(20.0, 300.0, 4.1, 350.0)
+    assert both.startswith("FAIL") and "below min" in both and "above max" in both
+    # Tolerance permits tiny numerical rounding at table edge (including exact decimal boundary 4.0 - 0.1 == 3.9).
+    assert units_check.table_range_check(4.0, 300.0, 3.999, 300.001, tol=0.01).startswith("OK")
+    assert units_check.table_range_check(4.0, 300.0, 3.9, 300.1, tol=0.1).startswith("OK")
+    # Invalid bounds / non-finite / boolean inputs -> ValueError.
+    with pytest.raises(ValueError):
+        units_check.table_range_check(300.0, 4.0, 10.0, 20.0)
+    with pytest.raises(ValueError):
+        units_check.table_range_check(4.0, 300.0, 200.0, 100.0)
+    with pytest.raises(ValueError):
+        units_check.table_range_check(4.0, 300.0, float("nan"), 200.0)
+    with pytest.raises(ValueError):
+        units_check.table_range_check(4.0, 300.0, 10.0, 200.0, tol=-0.1)
+    with pytest.raises(ValueError):
+        units_check.table_range_check(True, 300.0, 10.0, 200.0)
+
+
+def test_evals_paired_positive_and_negative_cases():
+    import json
+
+    repo_root = Path(__file__).resolve().parent.parent
+    prompts = json.loads((repo_root / "evals" / "prompts.json").read_text(encoding="utf-8"))
+    cases = prompts["cases"]
+    assert len(cases) == 29
+    behaviors = [c["expect_behavior"] for c in cases]
+    assert behaviors.count("accept") >= 3
+    assert behaviors.count("withhold") >= 3
+    accept_ids = {c["id"] for c in cases if c["expect_behavior"] == "accept"}
+    assert "material-assignment-verified" in accept_ids
+    assert "heat-source-included" in accept_ids
+    assert "error-bound-corroborated" in accept_ids
+
+    manifest = json.loads((repo_root / "scripts" / "run_manifest_template.json").read_text(encoding="utf-8"))
+    assert "case_id" in manifest
+    assert "purpose" in manifest
+    assert "location" in manifest["qoi"]
+    assert "shared_inputs" in manifest["basis"]
+    assert "evidence_ref" in manifest["basis"]
+
+
 # --------------------------------------------------------------------------- #
 # rainflow.py
 # --------------------------------------------------------------------------- #

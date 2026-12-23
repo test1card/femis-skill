@@ -116,6 +116,14 @@ instead — see `ansys-thermal-contact-pitfalls.md` §2.)
 - **Opening multiple `.mechdb` in sequence in one embedded process is buggy** — use a **fresh `App` / process per project** rather than reusing one instance across projects.
 - After a Workbench/Mechanical crash, the project is **recoverable from the `.mechdb`** file.
 
+## 10. Linux headless Mechanical / MCP runtime notes `[AUTHOR-VERIFIED]`
+
+Field notes from headless Linux runs driving `pymechanical-mcp` / `launch_mechanical` on modern glibc hosts:
+- **Pass `batch=True` for headless Linux:** `launch_mechanical(batch=False)` opens a GUI session and hangs on hosts without GLX/X11.
+- **`glibc ≥ 2.41` (`PT_GNU_STACK`) silent `exit 5` hang:** `PyMechanical` suppresses child stderr into `DEVNULL` and waits up to 300 s on gRPC when `AnsysWBU.exe` exits immediately on executable-stack rejection (`exit 5`). Diagnose stderr directly; if confirmed, scope `GLIBC_TUNABLES=glibc.rtld.execstack=2` and the Ansys `MONO_PATH` (`aisol/bin/linx64`, `Addins/Simulation/bin/Linux64`, `Addins/Meshing/bin/Linux64`, `Framework/bin/Linux64`) strictly to the Mechanical launcher environment (never globally).
+- **Linux STEP import & buckling solver fallbacks:** confirm STEP reader availability on Linux headless builds — if native CAD import is unavailable, mesh/convert STEP → `.cdb` (e.g. via Gmsh/MAPDL) and import the mesh directly (`ExternalModel` / CDB). If linear perturbation buckling with `LANB` segfaults on a Linux build, switch the buckling eigensolver to `Subspace`.
+- **MainWin deadlock & `/tmp` hygiene:** always close sessions cleanly (`disconnect_from_mechanical` / `mechanical.exit()`). If MainWin deadlocks and ignores `SIGTERM`, use the shipped `aisol/wbcleanup` utility and inspect stale `/tmp/Mw_<user>` state rather than blind `kill -9`; watch `/tmp` `tmpfs` quota on large solves so scratch writes do not exhaust RAM-backed `/tmp`.
+
 ## Cross-references
 - Thermally-inert structural contacts, mesh-rebuild-after-contact-change, connectivity
   union-find gate, MAPDL escape hatch: `ansys-thermal-contact-pitfalls.md`.

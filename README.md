@@ -53,6 +53,26 @@ of repeating the same setup and verification instructions every session:
 
 ---
 
+## Example visual workflow — open 3D thermal & radiation V&V
+
+See [`examples/open-cryostat-thermal-vv/`](examples/open-cryostat-thermal-vv/README.md) for a full NDA-free
+walkthrough built with `femis` on FreeCAD OCC + Gmsh `DC3D10` + CalculiX + PyVista — showing all four
+visual checkpoints and why both absolute temperatures (`0/5` `gci.py PASS`) and the single-mesh paired
+Al-vs-Cu swap remain **DIAGNOSTIC** until paired refinement / sensitivity checks close the comparison:
+
+<table>
+  <tr>
+    <td width="50%"><a href="examples/open-cryostat-thermal-vv/README.md"><img src="examples/open-cryostat-thermal-vv/images/01_cad_and_materials.png" alt="01. CAD architecture and NIST cryogenic material map"></a><br><sub><strong>1. CAD &amp; NIST material map (4–300 K)</strong></sub></td>
+    <td width="50%"><a href="examples/open-cryostat-thermal-vv/README.md"><img src="examples/open-cryostat-thermal-vv/images/02_defeature_before_after.png" alt="02. CAD defeaturing audit before vs after"></a><br><sub><strong>2. Defeaturing audit &amp; contact-area scaling</strong></sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="examples/open-cryostat-thermal-vv/README.md"><img src="examples/open-cryostat-thermal-vv/images/03_mesh_and_bcs.png" alt="03. Quadratic DC3D10 mesh, BCs and watertight radiation cavity"></a><br><sub><strong>3. 3-mesh DC3D10 &amp; watertight cavity radiation</strong></sub></td>
+    <td width="50%"><a href="examples/open-cryostat-thermal-vv/README.md"><img src="examples/open-cryostat-thermal-vv/images/04_temperatures_and_gci.png" alt="04. Paired Al 6061-T6 vs OFHC Cu swap and 3-mesh GCI"></a><br><sub><strong>4. Paired Al vs Cu swap &amp; fail-closed GCI</strong></sub></td>
+  </tr>
+</table>
+
+---
+
 ## Quick install
 
 Clone into your project's skill directory, keeping `SKILL.md`, `references/`, `scripts/`, and `examples/` together:
@@ -125,9 +145,9 @@ Only a corroborated **PASS** exits `0` (`INCONCLUSIVE` = `1`, `REJECT`/`FAIL` = 
 |---|---|
 | [`SKILL.md`](SKILL.md) | Lean playbook router: 3 entry situations, pre-solve material/BC/defeature table, run-note template, 5 checks before relying on a result, visual checkpoints, failure triage. |
 | `references/` ([`references_index.json`](references_index.json)) | **30** domain & solver field-note files loaded on demand (structural/nonlinear, thermal/cryo/radiation, CFD, EM, acoustics/NVH, fracture, fatigue, composites, plasticity, buckling, explicit/crash, coupled processes, topology opt, calibration, ROM/surrogates, V&V/UQ, solver landscape, live/MCP sessions) + generated [`references/provenance-coverage.md`](references/provenance-coverage.md). |
-| `scripts/` | **6** stdlib engineering calculators (`gci.py`, `yplus.py`, `units_check.py`, `rainflow.py`, `mac.py`, `hourglass_check.py`), `scripts/run_manifest_template.json`, provenance & eval helpers — covered by **82** calculator test functions in `tests/test_scripts.py` (CI on Python 3.10–3.13). |
-| [`examples/`](examples/) | Two runnable calculator examples (`gci-known-values`, `units-density-corruption`) and one text refusal template (`single-mesh-claim-refusal`). |
-| [`evals/`](evals/) | **23** frozen offline decision/routing cases (`evals/prompts.json`), neutral JSON scorer (`scripts/run_skill_evals.py`), and opt-in paired runner (`scripts/live_eval.py`). |
+| `scripts/` | **6** stdlib engineering calculators (`gci.py`, `yplus.py`, `units_check.py` with 3D force-balance & table-range checks, `rainflow.py`, `mac.py`, `hourglass_check.py`), `scripts/run_manifest_template.json`, provenance & eval helpers — covered by **86** calculator test functions in `tests/test_scripts.py` (CI on Python 3.10–3.13). |
+| [`examples/`](examples/) | Runnable calculator examples (`gci-known-values`, `units-density-corruption`), a text refusal template (`single-mesh-claim-refusal`), and an end-to-end 3D thermal-radiation visual V&V walkthrough (`open-cryostat-thermal-vv`). |
+| [`evals/`](evals/) | **29** frozen offline decision/routing cases (`evals/prompts.json`, including 3 paired `accept`/`withhold` A/B controls), neutral JSON scorer (`scripts/run_skill_evals.py`), and opt-in paired runner (`scripts/live_eval.py`). |
 | Manifests | `skills_index.json`, `references_index.json`, `agents/openai.yaml`, `.claude-plugin/plugin.json`. |
 
 - **Scope:** static, modal, buckling, nonlinear, contact, thermal/cryogenic/vacuum, CFD/CHT, EM, vibro-acoustics/NVH,
@@ -140,9 +160,9 @@ Only a corroborated **PASS** exits `0` (`INCONCLUSIVE` = `1`, `REJECT`/`FAIL` = 
 
 | Layer | Current status |
 |---|---|
-| Calculators & examples | Automated CI tests (`82` calculator test functions + example/metadata/eval tests) on Python 3.10–3.13. |
+| Calculators & examples | Automated CI tests (`86` calculator test functions + example/metadata/eval tests) on Python 3.10–3.13. |
 | Router claims | Selected claims mapped in [`references/claims-validation.md`](references/claims-validation.md): 39 `SOURCE-BACKED` and 14 `QUALIFIED` (not an independent audit certificate). |
-| Reference provenance | Partial confidence tagging (`[AUTHOR-VERIFIED]`, `[DOCS-ONLY]`, `[VERIFIED-web]`, `[NEEDS-HW-TEST]`); **7/30** guidance files tagged ([`references/provenance-coverage.md`](references/provenance-coverage.md)). Smoke-test untagged automation recipes on your own install first. |
+| Reference provenance | Partial confidence tagging (`[AUTHOR-VERIFIED]`, `[DOCS-ONLY]`, `[VERIFIED-web]`, `[NEEDS-HW-TEST]`); **11/30** guidance files tagged (`17` `[AUTHOR-VERIFIED]` notes, [`references/provenance-coverage.md`](references/provenance-coverage.md)). Smoke-test untagged automation recipes on your own install first. |
 | Measured agent uplift | Not yet proven end-to-end on a 3D multi-solver benchmark; [`evals/RESULTS.md`](evals/RESULTS.md) records historical text trials and a frozen offline rubric. |
 
 Full boundaries and open gaps are documented in [`EVIDENCE.md`](EVIDENCE.md).
