@@ -22,6 +22,7 @@ Vendor-neutral; no project data. Run `python units_check.py` for a self-test.
 from __future__ import annotations
 
 import math
+import numbers
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
@@ -51,25 +52,42 @@ SYSTEMS = {
 }
 
 
-def _finite_real(val: float, name: str) -> float:
-    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
-        raise ValueError(f"{name} must be a finite real number")
-    return float(val)
+def _is_bool_like(val: object) -> bool:
+    return isinstance(val, bool) or type(val).__name__ == "bool_"
 
 
-def _exact_fraction(val: int | float | Decimal, name: str) -> Fraction:
-    if isinstance(val, bool):
+def _finite_real(val: object, name: str) -> float:
+    if _is_bool_like(val):
         raise ValueError(f"{name} must be a finite real number")
-    if isinstance(val, int):
-        return Fraction(val)
-    if isinstance(val, float):
-        if not math.isfinite(val):
+    if isinstance(val, Decimal):
+        if not val.is_finite():
             raise ValueError(f"{name} must be a finite real number")
-        return Fraction(Decimal(str(val)))
+        fv = float(val)
+    elif isinstance(val, numbers.Real):
+        fv = float(val)
+    else:
+        raise ValueError(f"{name} must be a finite real number")
+    if not math.isfinite(fv):
+        raise ValueError(f"{name} must be a finite real number")
+    return fv
+
+
+def _exact_fraction(val: object, name: str) -> Fraction:
+    if _is_bool_like(val):
+        raise ValueError(f"{name} must be a finite real number")
+    if isinstance(val, numbers.Integral):
+        return Fraction(int(val))
+    if isinstance(val, Fraction):
+        return val
     if isinstance(val, Decimal):
         if not val.is_finite():
             raise ValueError(f"{name} must be a finite real number")
         return Fraction(val)
+    if isinstance(val, numbers.Real):
+        fv = float(val)
+        if not math.isfinite(fv):
+            raise ValueError(f"{name} must be a finite real number")
+        return Fraction(Decimal(str(fv)))
     raise ValueError(f"{name} must be a finite real number")
 
 
@@ -85,14 +103,20 @@ def _fmt_gap(val: Fraction) -> str:
     return f"{val.numerator}/{val.denominator}"
 
 
-def _vec3(vec: Sequence[float], name: str) -> tuple[float, float, float]:
+def _vec3_exact(vec: Sequence[object], name: str) -> tuple[tuple[float, float, float], tuple[Fraction, Fraction, Fraction]]:
     if isinstance(vec, (str, bytes)) or len(vec) != 3:
         raise ValueError(f"{name} must be a 3-component vector (x, y, z)")
-    return (
+    flts = (
         _finite_real(vec[0], f"{name}[0]"),
         _finite_real(vec[1], f"{name}[1]"),
         _finite_real(vec[2], f"{name}[2]"),
     )
+    fracs = (
+        _exact_fraction(vec[0], f"{name}[0]"),
+        _exact_fraction(vec[1], f"{name}[1]"),
+        _exact_fraction(vec[2], f"{name}[2]"),
+    )
+    return flts, fracs
 
 
 def nearest_system(density: float, rel_tol: float = 0.25):
@@ -135,24 +159,30 @@ def gravity_mass_check(total_mass: float, g: float, measured_reaction: float,
     """1g mass check: the total reaction under a 1g gravity load must equal
     total_mass * g within `tol` (default 1%). Catches unit/density errors that
     statics otherwise hides. total_mass = sum(rho*V) in coherent units."""
-    total_mass = _finite_real(total_mass, "total_mass")
-    g = _finite_real(g, "g")
-    measured_reaction = _finite_real(measured_reaction, "measured_reaction")
-    tol = _finite_real(tol, "tol")
-    if total_mass <= 0 or g <= 0 or tol <= 0:
+    m_f = _finite_real(total_mass, "total_mass")
+    g_f = _finite_real(g, "g")
+    r_f = _finite_real(measured_reaction, "measured_reaction")
+    t_f = _finite_real(tol, "tol")
+    if m_f <= 0 or g_f <= 0 or t_f <= 0:
         raise ValueError("total_mass, g, and tol must be positive")
-    expected = total_mass * g
-    rel = abs(measured_reaction - expected) / abs(expected)
-    verdict = "OK" if rel <= tol else "FAIL"
-    return (f"{verdict}: expected {expected:g}, got {measured_reaction:g} "
-            f"(rel err {rel*100:.3f}%, tol {tol*100:.1f}%).")
+    m_q = _exact_fraction(total_mass, "total_mass")
+    g_q = _exact_fraction(g, "g")
+    r_q = _exact_fraction(measured_reaction, "measured_reaction")
+    t_q = _exact_fraction(tol, "tol")
+    expected_q = m_q * g_q
+    expected = m_f * g_f
+    err_q = abs(r_q - expected_q)
+    rel = float(err_q / expected_q)
+    verdict = "OK" if err_q <= t_q * expected_q else "FAIL"
+    return (f"{verdict}: expected {expected:g}, got {r_f:g} "
+            f"(rel err {rel*100:.3f}%, tol {t_f*100:.1f}%).")
 
 
 def equilibrium_check(
-    f_applied_xyz: Sequence[float],
-    r_reaction_xyz: Sequence[float],
-    load_scale: float | None = None,
-    tol: float = 0.01,
+    f_applied_xyz: Sequence[object],
+    r_reaction_xyz: Sequence[object],
+    load_scale: object | None = None,
+    tol: object = 0.01,
 ) -> str:
     """3D static force-equilibrium check: |sum(F_applied) + sum(R_reaction)| / scale <= tol.
 
@@ -163,11 +193,14 @@ def equilibrium_check(
     - When `load_scale` is explicitly given (self-equilibrated loads such as internal
       pressure or thermal strain where |F| ~ 0), equilibrium is judged purely by
       |F + R| / load_scale <= tol with no discontinuity at R = 0.
+    Boundary comparison uses exact rational arithmetic so equivalent units (e.g. 1 N
+    vs 1000 mN at 1% tolerance) produce identical verdicts.
     """
-    f = _vec3(f_applied_xyz, "f_applied_xyz")
-    r = _vec3(r_reaction_xyz, "r_reaction_xyz")
-    tol = _finite_real(tol, "tol")
-    if tol <= 0:
+    f, f_q = _vec3_exact(f_applied_xyz, "f_applied_xyz")
+    r, r_q = _vec3_exact(r_reaction_xyz, "r_reaction_xyz")
+    tol_f = _finite_real(tol, "tol")
+    tol_q = _exact_fraction(tol, "tol")
+    if tol_q <= 0:
         raise ValueError("tol must be positive")
 
     f_norm = math.hypot(*f)
@@ -179,12 +212,18 @@ def equilibrium_check(
     if not (math.isfinite(f_norm) and math.isfinite(r_norm) and math.isfinite(res_norm)):
         raise ValueError("vector norm overflowed float64")
 
+    f_sq = f_q[0] ** 2 + f_q[1] ** 2 + f_q[2] ** 2
+    r_sq = r_q[0] ** 2 + r_q[1] ** 2 + r_q[2] ** 2
+    res_sq = (f_q[0] + r_q[0]) ** 2 + (f_q[1] + r_q[1]) ** 2 + (f_q[2] + r_q[2]) ** 2
+
     if load_scale is not None:
-        scale = _finite_real(load_scale, "load_scale")
-        if scale <= 0:
+        scale_f = _finite_real(load_scale, "load_scale")
+        scale_q = _exact_fraction(load_scale, "load_scale")
+        if scale_q <= 0:
             raise ValueError("load_scale must be positive")
-    elif f_norm == 0.0:
-        if r_norm == 0.0:
+        scale_sq = scale_q * scale_q
+    elif f_sq == 0:
+        if r_sq == 0:
             raise ValueError(
                 "load_scale is required when both applied load and reaction are zero"
             )
@@ -193,20 +232,21 @@ def equilibrium_check(
             "(pass explicit load_scale for self-equilibrated loads)."
         )
     else:
-        scale = f_norm
-        if r_norm == 0.0:
+        scale_f = f_norm
+        scale_sq = f_sq
+        if r_sq == 0:
             return (
                 f"FAIL: zero reaction |R|=0 under nonzero applied load |F|={f_norm:g} "
                 "-- check supports, contact connectivity, or SPC reaction output."
             )
 
-    rel = res_norm / scale
+    rel = res_norm / scale_f
     if not math.isfinite(rel):
         raise ValueError("relative equilibrium residual overflowed float64")
-    verdict = "OK" if rel <= tol else "FAIL"
+    verdict = "OK" if res_sq <= (tol_q * tol_q) * scale_sq else "FAIL"
     return (
         f"{verdict}: |F|={f_norm:g}, |R|={r_norm:g}, |F+R|={res_norm:g} "
-        f"(rel err {rel*100:.3f}% vs scale {scale:g}, tol {tol*100:.1f}%)."
+        f"(rel err {rel*100:.3f}% vs scale {scale_f:g}, tol {tol_f*100:.1f}%)."
     )
 
 
@@ -235,10 +275,13 @@ def table_range_check(
     zero = Fraction(0)
     below = (d_tab_min - d_sim_min) if d_sim_min < d_tab_min - d_tol else zero
     above = (d_sim_max - d_tab_max) if d_sim_max > d_tab_max + d_tol else zero
+    s_t0, s_t1 = _fmt_gap(d_tab_min), _fmt_gap(d_tab_max)
+    s_s0, s_s1 = _fmt_gap(d_sim_min), _fmt_gap(d_sim_max)
+    s_tol = _fmt_gap(d_tol)
     if below == zero and above == zero:
         return (
-            f"OK: simulated range [{sim_min:g}, {sim_max:g}] stays within "
-            f"tabulated bounds [{tab_min:g}, {tab_max:g}] (tol={tol:g})."
+            f"OK: simulated range [{s_s0}, {s_s1}] stays within "
+            f"tabulated bounds [{s_t0}, {s_t1}] (tol={s_tol})."
         )
     parts = []
     if below > zero:
@@ -247,8 +290,8 @@ def table_range_check(
         parts.append(f"above max by {_fmt_gap(above)}")
     detail = ", ".join(parts)
     return (
-        f"FAIL: simulated range [{sim_min:g}, {sim_max:g}] exits tabulated bounds "
-        f"[{tab_min:g}, {tab_max:g}] ({detail}) -- extend the property table to avoid "
+        f"FAIL: simulated range [{s_s0}, {s_s1}] exits tabulated bounds "
+        f"[{s_t0}, {s_t1}] ({detail}) -- extend the property table to avoid "
         "silent flat extrapolation."
     )
 

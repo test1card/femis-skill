@@ -31,11 +31,11 @@ the solver version, material, geometry and consequence level of the actual job.
 on one Claude-family model. The raw replies are unavailable. These observations cannot establish
 a reduction in engineering errors.
 
-The current [case set](evals/prompts.json) (29 cases, including 3 paired `accept`/`withhold` A/B
-controls) is frozen as a lightweight offline sanity rubric: neutral JSON actions (`accept`,
-`withhold`, `ask`, `advise`), status (`QUALIFIED`, `DIAGNOSTIC`, `n/a`), and named numeric checks
-with units and absolute tolerances. Prompt templates avoid leaking skill rules or calculator status
-definitions into the baseline arm.
+The current [case set](evals/prompts.json) (31 cases, including 4 paired `accept`/`withhold` A/B
+controls — among them an identical-data comparison-vs-absolute pair) is frozen as a lightweight
+offline sanity rubric: neutral JSON actions (`accept`, `withhold`, `ask`, `advise`), status
+(`QUALIFIED`, `DIAGNOSTIC`, `n/a`), and named numeric checks with units and absolute tolerances.
+Prompt templates avoid leaking skill rules or calculator status definitions into the baseline arm.
 
 What is **not** yet proven in this repository:
 - End-to-end uplift of `SKILL.md` prose over a strong frontier model with the same solver tools and

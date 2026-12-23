@@ -22,6 +22,6 @@
     { "file": "scripts/units_check.py", "summary": "Consistent-units, 1g mass, 3D force-equilibrium, and property-table range sanity checks for FE models." },
     { "file": "scripts/yplus.py", "summary": "y+ first-cell-height estimator for wall-bounded CFD meshing." }
   ],
-  "evals": { "file": "evals/prompts.json", "cases": 29, "runner": "scripts/run_skill_evals.py" },
+  "evals": { "file": "evals/prompts.json", "cases": 31, "runner": "scripts/run_skill_evals.py" },
   "tests": { "file": "tests/test_scripts.py", "checks": 86 }
 }

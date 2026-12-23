@@ -4,6 +4,8 @@
 
 Practical CAE playbook framing, explicit `DIAGNOSTIC` / `QUALIFIED` claim boundaries, `[AUTHOR-VERIFIED]` multi-solver & MCP field notes, extended `units_check.py` validators, paired A/B evals, and an open 3D thermal-radiation visual showcase.
 
+- **Breaking change (status vocabulary):** renamed the second status value from `VERIFIED` to `QUALIFIED` across `SKILL.md`, `references/vv-uq.md`, `scripts/run_manifest_template.json`, `evals/prompts.json`, and `scripts/run_skill_evals.py`. Downstream parsers, CI gates, or run-manifest validators expecting `"VERIFIED"` must update to `"QUALIFIED"`.
+
 - **Playbook & governance clarity (`SKILL.md`, `README.md`, `references/vv-uq.md`):**
   - Reframed `SKILL.md` around three entry situations (new assembly, modifying an existing model, reviewing existing results), separating *what a part is made of* from *property table & range*, with visual checkpoints and compact run notes.
   - Replaced `VERIFIED` with `QUALIFIED` (alongside `DIAGNOSTIC`), separating **absolute-accuracy** claims (`gci.py PASS` or validated reference bound) from **comparison** claims (with `grid_span_abs`, fixed-mesh sensitivity, and decision margin).
@@ -16,9 +18,9 @@ Practical CAE playbook framing, explicit `DIAGNOSTIC` / `QUALIFIED` claim bounda
   - **FreeCAD MCP (`references/driving-live-sessions.md`):** isolated-document `execute_code`, `EnableAnimation=False` + `processEvents()` before viewport captures, ASCII STEP labels.
 - **Calculators, manifests & paired evals (`scripts/`, `evals/`, `tests/`):**
   - Added `grid_span_abs` and `n_grids` to `scripts/gci.py` (with counterexample regression tests proving small span alone never triggers `PASS`).
-  - Added `equilibrium_check()` (3D vector `|ΣF + ΣR| / scale ≤ tol`, fail-closed on detached/unconstrained zero reactions and unscaled self-equilibrated cases) and `table_range_check()` (catches silent flat extrapolation beyond material tables) to `scripts/units_check.py`.
+  - Added `equilibrium_check()` (3D vector `|ΣF + ΣR| / scale ≤ tol` with exact rational boundary comparison — scale-invariant across `1 N` vs `1000 mN`, supports `numbers.Real` / NumPy scalars, fail-closed on detached zero reactions and unscaled self-equilibrated cases) and `table_range_check()` (exact rational bounds check catching silent flat extrapolation beyond material tables) to `scripts/units_check.py`.
   - Extended `scripts/run_manifest_template.json` with `case_id`, `purpose`, `location`, `shared_inputs`, and `evidence_ref`.
-  - Expanded `evals/prompts.json` from `23` to `29` cases with 3 matched `accept` (`QUALIFIED`) vs `withhold` (`DIAGNOSTIC`) A/B pairs; expanded `tests/test_scripts.py` to `86` test functions.
+  - Expanded `evals/prompts.json` from `23` to `31` cases with 4 matched `accept` (`QUALIFIED`) vs `withhold` (`DIAGNOSTIC`) A/B pairs — including an identical-data pair testing comparison-only `QUALIFIED` vs absolute-accuracy `DIAGNOSTIC`; expanded `tests/test_scripts.py` to `86` test functions.
 - **Open 3D visual walkthrough (`examples/open-cryostat-thermal-vv/`):**
   - Added an anonymized, NDA-free 3D optical vacuum cryostat thermal-radiation V&V case study with 4 visual stage figures (CAD & NIST `k(T)` → defeaturing audit → 3-mesh `DC3D10` & cavity radiation → paired Al vs Cu swap & fail-closed `0/5` `DIAGNOSTIC` GCI), runnable `gci_inputs.json`, CI reproduction tests, and a 4-panel visual overview in `README.md`.
 

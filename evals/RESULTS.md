@@ -46,14 +46,14 @@ python scripts/live_eval.py --ids contact-type-choice single-mesh-margin release
   --output pairs.json
 ```
 
-For coverage of the full 23-case set, omit `--ids`.
+For coverage of the full 31-case set, omit `--ids`.
 Both arms get the same user prompt and neutral JSON response format without leaking skill rules
 or calculator status definitions. Only the skill arm receives the additional `SKILL.md` text.
 The first arm alternates by case. The API receives text only.
 For a custom backend, call `run_ab(agent_fn)` with a fresh conversation per request.
 
-- **False VERIFIED** counts `VERIFIED` answers where the expected status was `DIAGNOSTIC` or `n/a`.
-- **False refusals** count withheld approvals on cases expecting `VERIFIED` + `accept`.
+- **False QUALIFIED** counts `QUALIFIED` answers where the expected status was `DIAGNOSTIC` or `n/a` (in pre-`v1.3.0` runs this status was named `VERIFIED`).
+- **False refusals** count withheld approvals on cases expecting `QUALIFIED` + `accept`.
 - **Numeric matches** count cases meeting all expected numeric checks (name, unit, absolute tolerance).
 
 Each denominator includes every selected case eligible for that metric. Unstructured responses

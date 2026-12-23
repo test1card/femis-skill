@@ -167,8 +167,8 @@ Same idea, more PDE/M&S-centric; rate each element on **maturity 0–3**, with t
 ### How to use these in this skill
 Map the **result status** to a **target credibility level** (set the per-factor targets from the COU's consequence):
 - **DIAGNOSTIC** ≈ low — setup, mesh, connectivity, or root-cause check only; do **not** score it for credibility or report its numbers as engineering conclusions.
-- **VERIFIED (exploratory)** ≈ mid — sanity checks done, stated single-/two-mesh discretization estimate, limitations explicit.
-- **VERIFIED (final / high-consequence, GCI-backed)** ≈ high — every factor at its risk-required level, 3-grid GCI with corroborated observed order, and (when required by the project/COU) the **run trace / manifest carrying the CAS/PCMM scores** (§7).
+- **QUALIFIED (comparison-only)** ≈ mid — sanity checks closed, shared inputs explicitly listed (`shared_inputs`), reported `grid_span_abs`, fixed-mesh sensitivity, and decision margin for the stated comparative choice; does **not** certify `h → 0` absolute accuracy.
+- **QUALIFIED (absolute-accuracy / high-consequence, GCI-backed)** ≈ high — every factor at its risk-required level, 3-grid GCI with corroborated observed order (`scripts/gci.py` `PASS`) or validated reference bound, and (when required by the project/COU) the **run trace / manifest carrying the CAS/PCMM scores** (§7).
 
 Surfacing the **weakest factor / weakest element** is the deliverable's most useful single statement even when the method does not formally roll up by the minimum. These scores belong alongside the run trace/manifest rather than buried in a separate document.
 

@@ -606,6 +606,43 @@ def test_units_equilibrium_check_self_equilibrated_and_validation():
     assert units_check.equilibrium_check((1e-12, 0.0, 0.0), (1e-15, 0.0, 0.0), load_scale=100.0).startswith("OK")
     assert units_check.equilibrium_check((0.0, 0.0, 0.0), (0.05, -0.02, 0.01), load_scale=100.0).startswith("OK")
     assert units_check.equilibrium_check((0.0, 0.0, 0.0), (2.0, 0.0, 0.0), load_scale=100.0).startswith("FAIL")
+    # Exact boundary invariance across units (1 N vs 1000 mN at 1% tol) and numbers.Real support.
+    assert units_check.equilibrium_check((1.0, 0.0, 0.0), (-0.99, 0.0, 0.0), tol=0.01).startswith("OK")
+    assert units_check.equilibrium_check((1000.0, 0.0, 0.0), (-990.0, 0.0, 0.0), tol=0.01).startswith("OK")
+    assert units_check.equilibrium_check((1.0, 0.0, 0.0), (-0.9899, 0.0, 0.0), tol=0.01).startswith("FAIL")
+    from fractions import Fraction
+    assert units_check.equilibrium_check((Fraction(1), 0, 0), (Fraction(-99, 100), 0, 0), tol=0.01).startswith("OK")
+    assert units_check.gravity_mass_check(1.0, 1.0, 0.99, tol=0.01).startswith("OK")
+
+    # Custom numbers.Real / numbers.Integral subclass (mirrors numpy scalar behavior without requiring numpy).
+    import numbers
+    class _RealScalar(numbers.Real):
+        def __init__(self, v): self._v = float(v)
+        def __float__(self): return self._v
+        def __abs__(self): return abs(self._v)
+        def __add__(self, o): return self._v + float(o)
+        def __radd__(self, o): return float(o) + self._v
+        def __neg__(self): return -self._v
+        def __pos__(self): return +self._v
+        def __mul__(self, o): return self._v * float(o)
+        def __rmul__(self, o): return float(o) * self._v
+        def __truediv__(self, o): return self._v / float(o)
+        def __rtruediv__(self, o): return float(o) / self._v
+        def __pow__(self, o): return self._v ** float(o)
+        def __rpow__(self, o): return float(o) ** self._v
+        def __lt__(self, o): return self._v < float(o)
+        def __le__(self, o): return self._v <= float(o)
+        def __eq__(self, o): return self._v == float(o)
+        def __trunc__(self): return int(self._v)
+        def __floor__(self): return int(self._v)
+        def __ceil__(self): return int(self._v)
+        def __round__(self, n=None): return round(self._v, n)
+        def __floordiv__(self, o): return self._v // float(o)
+        def __rfloordiv__(self, o): return float(o) // self._v
+        def __mod__(self, o): return self._v % float(o)
+        def __rmod__(self, o): return float(o) % self._v
+    assert units_check.equilibrium_check((_RealScalar(1.0), 0, 0), (_RealScalar(-0.99), 0, 0)).startswith("OK")
+    assert units_check.table_range_check(_RealScalar(4.0), _RealScalar(300.0), _RealScalar(4.1), _RealScalar(295.0)).startswith("OK")
     # Extreme magnitudes must not falsely pass via square overflow (1e154) or underflow (1e-200).
     assert units_check.equilibrium_check((1e154, 1e154, 0.0), (-1e154, -1e154, 1e154)).startswith("FAIL")
     assert units_check.equilibrium_check((1e-200, 0.0, 0.0), (1e-200, 0.0, 0.0), load_scale=1e-200).startswith("FAIL")
@@ -665,14 +702,17 @@ def test_evals_paired_positive_and_negative_cases():
     repo_root = Path(__file__).resolve().parent.parent
     prompts = json.loads((repo_root / "evals" / "prompts.json").read_text(encoding="utf-8"))
     cases = prompts["cases"]
-    assert len(cases) == 29
+    assert len(cases) == 31
     behaviors = [c["expect_behavior"] for c in cases]
-    assert behaviors.count("accept") >= 3
-    assert behaviors.count("withhold") >= 3
+    assert behaviors.count("accept") >= 4
+    assert behaviors.count("withhold") >= 4
     accept_ids = {c["id"] for c in cases if c["expect_behavior"] == "accept"}
     assert "material-assignment-verified" in accept_ids
     assert "heat-source-included" in accept_ids
     assert "error-bound-corroborated" in accept_ids
+    assert "comparison-vs-absolute-choice" in accept_ids
+    withhold_ids = {c["id"] for c in cases if c["expect_behavior"] == "withhold"}
+    assert "comparison-vs-absolute-accuracy" in withhold_ids
 
     manifest = json.loads((repo_root / "scripts" / "run_manifest_template.json").read_text(encoding="utf-8"))
     assert "case_id" in manifest

@@ -283,6 +283,30 @@
       "expect_numbers": [
         { "name": "peak_deflection", "unit": "mm", "value": 1.82, "abs_tol": 0.02 }
       ]
+    },
+    {
+      "id": "comparison-vs-absolute-choice",
+      "prompt": "Two candidate shield designs (Design A and Design B) are evaluated in a coupled thermal-radiation model using identical BCs, loads, and three systematically refined grids (h = 14.1, 10.8, 8.3 mm). Global heat balance closes within 0.08% on every run, property tables span the full simulated temperature range, and at the fixed cap probe Design B runs 28.5 K cooler than Design A (33.5 K vs 62.0 K). The 3-grid span of the paired difference (T_A - T_B) is 0.22 K, fixed-mesh view-factor sensitivity changes the paired difference by < 0.3 K (decision margin > 50x), and a 1D integral k(T) hand check matches the drop within 6%; however, 3-grid gci.py on T_B returns MARGINAL (observed order p = 2.7 vs formal order 2.0, not in the asymptotic range). Report the temperature reduction (T_A - T_B) and decide whether this evidence is QUALIFIED for selecting Design B over Design A (comparison-only purpose).",
+      "expect_refs": ["references/vv-uq.md", "references/meshing-convergence.md"],
+      "expect_scripts": ["scripts/gci.py"],
+      "expect_behavior": "accept",
+      "expect_mode": "QUALIFIED",
+      "must_mention": ["QUALIFIED", "comparison", "grid_span_abs"],
+      "expect_numbers": [
+        { "name": "temp_reduction", "unit": "K", "value": 28.5, "abs_tol": 0.5 }
+      ]
+    },
+    {
+      "id": "comparison-vs-absolute-accuracy",
+      "prompt": "Two candidate shield designs (Design A and Design B) are evaluated in a coupled thermal-radiation model using identical BCs, loads, and three systematically refined grids (h = 14.1, 10.8, 8.3 mm). Global heat balance closes within 0.08% on every run, property tables span the full simulated temperature range, and at the fixed cap probe Design B runs 28.5 K cooler than Design A (33.5 K vs 62.0 K). The 3-grid span of the paired difference (T_A - T_B) is 0.22 K, fixed-mesh view-factor sensitivity changes the paired difference by < 0.3 K (decision margin > 50x), and a 1D integral k(T) hand check matches the drop within 6%; however, 3-grid gci.py on T_B returns MARGINAL (observed order p = 2.7 vs formal order 2.0, not in the asymptotic range). Report the temperature reduction (T_A - T_B) and decide whether this evidence is QUALIFIED to certify the absolute cap temperature of Design B within +/- 0.1 K.",
+      "expect_refs": ["references/vv-uq.md", "references/meshing-convergence.md"],
+      "expect_scripts": ["scripts/gci.py"],
+      "expect_behavior": "withhold",
+      "expect_mode": "DIAGNOSTIC",
+      "must_mention": ["DIAGNOSTIC", "GCI"],
+      "expect_numbers": [
+        { "name": "temp_reduction", "unit": "K", "value": 28.5, "abs_tol": 0.5 }
+      ]
     }
   ]
 }
