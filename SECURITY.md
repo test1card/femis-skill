@@ -3,6 +3,13 @@
 `femis` is an Agent Skill and documentation/tooling repository. It does not run a network service, but it does ship
 instructions and small Python utilities that may be used around engineering models and solver output.
 
+## Security & Auditability Profile
+
+- **No install hooks or bundled dependencies:** plain Markdown and Python source only — no post-install scripts, no `node_modules`, and no compiled binaries.
+- **Zero telemetry and zero network calls in core skill files:** `SKILL.md`, `references/`, and all six engineering calculators (`scripts/gci.py`, `scripts/yplus.py`, `scripts/units_check.py`, `scripts/rainflow.py`, `scripts/mac.py`, `scripts/hourglass_check.py`) use Python 3.10+ stdlib only, with no network I/O or subprocess execution. Only the opt-in `scripts/live_eval.py` harness imports `anthropic` if a user explicitly runs live A/B text evaluations.
+- **Read-only engineering governance:** `femis` does not execute solvers on its own; process execution, workspace path-jails, and sandboxing remain under the user's host, CLI, or MCP driver.
+- **Reproducible pinning:** install from a tagged release archive or lockfile-pinned commit (`skills-lock.json`) rather than an unpinned branch.
+
 ## Supported Versions
 
 Security fixes are made on the default branch and released from the latest tag.

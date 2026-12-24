@@ -1,15 +1,14 @@
 # Pre-Publish Checklist
 
-This skill's current release line is **`v1.0.2`** at `https://github.com/test1card/femis-skill` (branch `main`).
+This skill's initial public release line was **`v1.0.2`** in repository `test1card/femis-skill` (branch `main`).
 This file records the owner-bound publishing steps; the remaining unchecked items are optional follow-ups.
 
 ## 1. Repository identity
 - [x] Plugin/skill name `femis`; **GitHub repo `femis-skill`** (owner `test1card`). The skill installs
       into a `femis/` folder, so the repo name and skill-folder name intentionally differ.
-- [x] `.claude-plugin/plugin.json` carries `homepage` + `repository` = `https://github.com/test1card/femis-skill`.
-- [x] `README.md` documents copy-based install **and** `git clone … skills/femis` using the repo URL.
-- [x] **Repository created, pushed (branch `main`), and tagged `v1.0.0`** — live at
-      `https://github.com/test1card/femis-skill`.
+- [x] `.claude-plugin/plugin.json` carries `homepage` + `repository` pointing to `test1card/femis-skill`.
+- [x] `README.md` documents `skills` CLI install and tagged GitHub Releases archive install.
+- [x] **Repository created, pushed (branch `main`), and tagged `v1.0.0`** — live at `test1card/femis-skill`.
 - [x] `v1.0.2` release metadata and release notes live in `CHANGELOG.md`.
 - [x] GitHub Release `v1.0.2` published with `femis-1.0.2.zip`.
 

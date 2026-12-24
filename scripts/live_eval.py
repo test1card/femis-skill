@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -148,7 +149,7 @@ def main(argv) -> int:
         print(f"Skipped ({type(exc).__name__}). Install anthropic and set ANTHROPIC_API_KEY.")
         return 0
     except Exception as exc:
-        if type(exc).__name__ in ("AuthenticationError", "AnthropicError") and not __import__("os").environ.get("ANTHROPIC_API_KEY"):
+        if type(exc).__name__ in ("AuthenticationError", "AnthropicError") and not os.environ.get("ANTHROPIC_API_KEY"):
             print(f"Skipped ({type(exc).__name__}). Set ANTHROPIC_API_KEY.")
             return 0
         print(f"Error initializing Anthropic client ({type(exc).__name__}).", file=sys.stderr)
