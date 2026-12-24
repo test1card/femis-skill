@@ -24,6 +24,7 @@ import units_check  # noqa: E402
 import rainflow     # noqa: E402
 import mac          # noqa: E402
 import hourglass_check  # noqa: E402
+import extract_solver   # noqa: E402
 
 
 # --------------------------------------------------------------------------- #
@@ -1113,6 +1114,138 @@ def test_hourglass_zero_internal_energy_never_passes():
 def test_hourglass_quasi_static_requires_kinetic_energy():
     with pytest.raises(ValueError):
         hourglass_check.energy_quality([100.0], [1.0], quasi_static=True)
+
+
+# --------------------------------------------------------------------------- #
+# extract_solver.py
+# --------------------------------------------------------------------------- #
+def test_extract_ccx_static_and_load_parity(tmp_path):
+    dat = tmp_path / "case.dat"
+    sta = tmp_path / "case.sta"
+    dat.write_text(
+        "                        S T E P       1\n"
+        "                                INCREMENT     1\n"
+        " total force (fx,fy,fz) for set N_FIX and time  0.1000000E+01\n"
+        "       -1.000000E-02  2.000000E-02  1.000000E+03\n",
+        encoding="utf-8",
+    )
+    sta.write_text(
+        "SUMMARY OF JOB INFORMATION\n"
+        "  STEP      INC     ATT  ITRS     TOT TIME     STEP TIME      INC TIME\n"
+        "     1          1     1     1  0.100000E+01  0.100000E+01  0.100000E+01\n",
+        encoding="utf-8",
+    )
+    ev = extract_solver.extract_solver_evidence(dat)
+    assert ev["solver"] == "CalculiX"
+    assert len(ev["primary_artifact"]["sha256"]) == 64
+    assert ev["results"]["reactions"][0]["fz"] == pytest.approx(1000.0)
+    assert ev["results"]["reactions"][0]["line"] == 4
+    assert extract_solver.audit_evidence(ev, expected_load=1000.0)["overall"] == "PASS"
+    assert extract_solver.audit_evidence(ev, expected_load=1500.0)["overall"] == "FAIL"
+
+
+def test_extract_ccx_modal_with_header_only_sta_and_log(tmp_path):
+    dat = tmp_path / "modal.dat"
+    sta = tmp_path / "modal.sta"
+    log = tmp_path / "modal.log"
+    dat.write_text(
+        "     E I G E N V A L U E   O U T P U T\n"
+        "      1   0.3947842E+06   0.6283185E+03   0.1000000E+03   0.0000000E+00\n"
+        "     T O T A L   E F F E C T I V E   M A S S\n"
+        "          0.2750000E+01   0.2750000E+01   0.2750000E+01   0.10E+00   0.10E+00   0.10E+00\n",
+        encoding="utf-8",
+    )
+    sta.write_text("SUMMARY OF JOB INFORMATION\n  STEP INC ATT ITRS TOT STEP INC\n", encoding="utf-8")
+    log.write_text(" Job finished\n", encoding="utf-8")
+
+    ev = extract_solver.extract_solver_evidence(dat)
+    assert ev["diagnostics"]["run_completed"] is True
+    assert ev["model"]["total_mass"] == pytest.approx(2.75)
+    assert ev["results"]["modes_hz"][0]["freq_hz"] == pytest.approx(100.0)
+    aud = extract_solver.audit_evidence(ev, cad_mass=2.76, min_freq_hz=80.0)
+    assert aud["overall"] == "PASS"
+
+
+def test_extract_ccx_log_error_fails_closed(tmp_path):
+    dat = tmp_path / "bad.dat"
+    log = tmp_path / "bad.log"
+    dat.write_text(
+        " total heat generation for set N_SINK and time  0.1000000E+01\n"
+        "       -1.700000E+01\n",
+        encoding="utf-8",
+    )
+    log.write_text(" *ERROR in solve: nonpositive jacobian\n", encoding="utf-8")
+    ev = extract_solver.extract_solver_evidence(dat)
+    assert ev["diagnostics"]["errors"] == 1
+    assert ev["diagnostics"]["run_completed"] is False
+    aud = extract_solver.audit_evidence(ev, expected_heat=17.0)
+    assert aud["overall"] == "FAIL"
+
+
+def test_extract_mapdl_separates_multistep_fsum_and_parses_summary(tmp_path):
+    out = tmp_path / "solve.out"
+    out.write_text(
+        " |  Ansys MAPDL 2026 R1  Build 26.1  LINUX x64  |\n"
+        "   TOTAL MASS =  10.050\n"
+        " SUMMATION POINT= 0.0 0.0 0.0\n"
+        " *GET  RFX       FROM  FSUM  ITEM=ITEM FX    VALUE=  100.0\n"
+        " SUMMATION POINT= 0.0 0.0 0.0\n"
+        " *GET  RFZ       FROM  FSUM  ITEM=ITEM FZ    VALUE= -250.0\n"
+        "--- M O D E L   S U M M A R Y --------------------------------------------------\n"
+        "Title: Multistep_Test\n"
+        "Elements       5000  (all)\n"
+        "   Nodes      10000\n"
+        "    DOFs      30000\n"
+        "Element\n"
+        "    Type      Number\n"
+        "     187       5000\n"
+        " NUMBER OF WARNING MESSAGES ENCOUNTERED=          2\n"
+        " NUMBER OF ERROR   MESSAGES ENCOUNTERED=          0\n"
+        " |                               RUN COMPLETED                                 |\n",
+        encoding="utf-8",
+    )
+    ev = extract_solver.extract_solver_evidence(out)
+    assert ev["solver"] == "Ansys MAPDL"
+    assert len(ev["results"]["reactions"]) == 2
+    assert ev["results"]["reactions"][0]["fx"] == pytest.approx(100.0)
+    assert ev["results"]["reactions"][0]["fz"] == pytest.approx(0.0)
+    assert ev["results"]["reactions"][1]["fz"] == pytest.approx(-250.0)
+    assert ev["results"]["reactions"][1]["fx"] == pytest.approx(0.0)
+    aud = extract_solver.audit_evidence(ev, expected_load=250.0, cad_mass=10.0)
+    assert aud["overall"] == "PASS"
+
+
+def test_extract_mapdl_buckling_and_shape_warnings(tmp_path):
+    out = tmp_path / "buckle.out"
+    out.write_text(
+        " ANTYPE,BUCKLE\n"
+        " Element 42 violates shape warning limits.\n"
+        " *GET  BF        FROM  ACTI  ITEM=SET  FREQ  VALUE=  6.2500\n"
+        " NUMBER OF WARNING MESSAGES ENCOUNTERED=          1\n"
+        " NUMBER OF ERROR   MESSAGES ENCOUNTERED=          0\n"
+        " |                               RUN COMPLETED                                 |\n",
+        encoding="utf-8",
+    )
+    ev = extract_solver.extract_solver_evidence(out)
+    assert ev["diagnostics"]["shape_warnings"] == 1
+    assert ev["results"]["buckling_factors"][0]["buckling_factor"] == pytest.approx(6.25)
+    assert extract_solver.audit_evidence(ev, min_buckling_sf=5.0)["overall"] == "PASS"
+    assert extract_solver.audit_evidence(ev, min_buckling_sf=8.0)["overall"] == "FAIL"
+
+
+def test_extract_solver_cli_exit_codes_and_json_out(tmp_path):
+    dat = tmp_path / "cli.dat"
+    out_json = tmp_path / "ev.json"
+    dat.write_text(
+        " total force (fx,fy,fz) for set N_FIX and time  0.1000000E+01\n"
+        "        0.000000E+00  0.000000E+00  8.000000E+02\n",
+        encoding="utf-8",
+    )
+    rc_pass = extract_solver.main([str(dat), "--expected-load", "800.0", "--out", str(out_json)])
+    assert rc_pass == 0
+    assert out_json.is_file()
+    rc_fail = extract_solver.main([str(dat), "--expected-load", "1200.0"])
+    assert rc_fail == 2
 
 
 if __name__ == "__main__":

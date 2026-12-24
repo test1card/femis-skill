@@ -12,6 +12,7 @@
   "references_index": "references_index.json",
   "reference_count": 31,
   "scripts": [
+    { "file": "scripts/extract_solver.py", "summary": "Artifact-first provenance-tagged extractor for CalculiX (.dat/.inp/.sta/.log) and Ansys MAPDL (.out/.err) outputs with built-in load, mass, heat, buckling, modal, and thermal-bounds checks." },
     { "file": "scripts/gci.py", "summary": "Grid Convergence Index (GCI) — Roache / ASME V&V 20 / Celik et al. 2008, with expm1 precision, absolute band (--abs-tol), --json, fail-closed exit codes, --formal-order, and 4-grid check." },
     { "file": "scripts/hourglass_check.py", "summary": "Explicit-dynamics energy-quality gate (hourglass / energy balance / KE, finite & zero-IE guards)." },
     { "file": "scripts/mac.py", "summary": "Modal Assurance Criterion (MAC) and Coordinate MAC (COMAC) for mode-shape correlation." },
@@ -23,5 +24,5 @@
     { "file": "scripts/yplus.py", "summary": "y+ first-cell-height estimator for wall-bounded CFD meshing." }
   ],
   "evals": { "file": "evals/prompts.json", "cases": 40, "runner": "scripts/run_skill_evals.py" },
-  "tests": { "file": "tests/test_scripts.py", "checks": 89 }
+  "tests": { "file": "tests/test_scripts.py", "checks": 95 }
 }
