@@ -46,7 +46,7 @@ python scripts/live_eval.py --ids contact-type-choice single-mesh-margin release
   --output pairs.json
 ```
 
-For coverage of the full 31-case set, omit `--ids`.
+For coverage of the full 40-case set, omit `--ids`.
 Both arms get the same user prompt and neutral JSON response format without leaking skill rules
 or calculator status definitions. Only the skill arm receives the additional `SKILL.md` text.
 The first arm alternates by case. The API receives text only.

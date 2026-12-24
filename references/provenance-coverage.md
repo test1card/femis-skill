@@ -6,37 +6,37 @@ This table tracks confidence-tag coverage across `references/*.md`. It is genera
 The table is a coverage map, not an audit certificate. Untagged files can still contain cited, useful
 engineering guidance, but they should not be read as author-executed evidence.
 
-Summary: 11/30 reference files contain provenance tags; 17 `[AUTHOR-VERIFIED]`, 34 `[DOCS-ONLY]`, 108 `[VERIFIED-web]`, 2 `[NEEDS-HW-TEST]` tags.
+Summary: 14/30 reference files contain provenance tags; 32 `[AUTHOR-VERIFIED]`, 34 `[DOCS-ONLY]`, 108 `[VERIFIED-web]`, 2 `[NEEDS-HW-TEST]` tags.
 
 | Reference | Lines | AUTHOR-VERIFIED | DOCS-ONLY | VERIFIED-web | NEEDS-HW-TEST | Status |
 |---|---:|---:|---:|---:|---:|---|
 | `references/acoustics-fem.md` | 1000 | 0 | 0 | 0 | 0 | untagged |
 | `references/advanced-methods.md` | 270 | 0 | 0 | 0 | 0 | untagged |
 | `references/ansys-thermal-contact-pitfalls.md` | 661 | 7 | 4 | 0 | 0 | partial |
-| `references/buckling-stability.md` | 165 | 1 | 0 | 0 | 0 | author-verified |
+| `references/buckling-stability.md` | 165 | 3 | 0 | 0 | 0 | author-verified |
 | `references/cfd.md` | 1341 | 0 | 0 | 0 | 0 | untagged |
 | `references/claims-validation.md` | 118 | 0 | 0 | 0 | 0 | untagged |
 | `references/composites-analysis.md` | 242 | 0 | 0 | 0 | 0 | untagged |
 | `references/comsol.md` | 70 | 0 | 0 | 0 | 0 | untagged |
 | `references/coupled-process-simulation.md` | 696 | 2 | 6 | 0 | 0 | partial |
-| `references/driving-live-sessions.md` | 121 | 2 | 0 | 0 | 0 | author-verified |
-| `references/dynamics-nvh-acoustics.md` | 318 | 0 | 0 | 0 | 0 | untagged |
+| `references/driving-live-sessions.md` | 123 | 3 | 0 | 0 | 0 | author-verified |
+| `references/dynamics-nvh-acoustics.md` | 320 | 1 | 0 | 0 | 0 | author-verified |
 | `references/electromagnetics.md` | 607 | 0 | 3 | 44 | 0 | partial |
 | `references/explicit-dynamics-impact.md` | 306 | 0 | 0 | 0 | 0 | untagged |
 | `references/fatigue-durability.md` | 287 | 0 | 0 | 0 | 0 | untagged |
 | `references/fracture-mechanics.md` | 218 | 0 | 3 | 28 | 0 | partial |
 | `references/material-modeling.md` | 350 | 0 | 0 | 0 | 0 | untagged |
-| `references/mechanical-connections.md` | 534 | 0 | 0 | 0 | 0 | untagged |
-| `references/meshing-convergence.md` | 861 | 0 | 0 | 0 | 0 | untagged |
+| `references/mechanical-connections.md` | 536 | 1 | 0 | 0 | 0 | author-verified |
+| `references/meshing-convergence.md` | 893 | 4 | 0 | 0 | 0 | author-verified |
 | `references/ml-surrogates-and-rom.md` | 206 | 0 | 0 | 0 | 0 | untagged |
 | `references/optimization-calibration.md` | 74 | 0 | 3 | 3 | 2 | partial |
 | `references/plasticity-inelastic-assessment.md` | 215 | 0 | 0 | 0 | 0 | untagged |
-| `references/platform-commands.md` | 241 | 3 | 11 | 2 | 0 | partial |
-| `references/pymechanical-headless.md` | 130 | 1 | 0 | 0 | 0 | author-verified |
+| `references/platform-commands.md` | 242 | 4 | 11 | 2 | 0 | partial |
+| `references/pymechanical-headless.md` | 132 | 1 | 0 | 0 | 0 | author-verified |
 | `references/software-landscape.md` | 228 | 0 | 0 | 0 | 0 | untagged |
 | `references/solver-numerics.md` | 254 | 0 | 0 | 0 | 0 | untagged |
 | `references/specialized-analyses.md` | 60 | 0 | 0 | 0 | 0 | untagged |
-| `references/thermal-and-coupling.md` | 420 | 1 | 0 | 0 | 0 | author-verified |
+| `references/thermal-and-coupling.md` | 445 | 6 | 0 | 0 | 0 | author-verified |
 | `references/thermal-contact-resistance.md` | 352 | 0 | 0 | 0 | 0 | untagged |
 | `references/topology-optimization.md` | 337 | 0 | 4 | 31 | 0 | partial |
 | `references/vv-uq.md` | 344 | 0 | 0 | 0 | 0 | untagged |

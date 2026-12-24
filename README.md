@@ -145,9 +145,9 @@ Only a corroborated **PASS** exits `0` (`INCONCLUSIVE` = `1`, `REJECT`/`FAIL` = 
 |---|---|
 | [`SKILL.md`](SKILL.md) | Lean playbook router: 3 entry situations, pre-solve material/BC/defeature table, run-note template, 5 checks before relying on a result, visual checkpoints, failure triage. |
 | `references/` ([`references_index.json`](references_index.json)) | **30** domain & solver field-note files loaded on demand (structural/nonlinear, thermal/cryo/radiation, CFD, EM, acoustics/NVH, fracture, fatigue, composites, plasticity, buckling, explicit/crash, coupled processes, topology opt, calibration, ROM/surrogates, V&V/UQ, solver landscape, live/MCP sessions) + generated [`references/provenance-coverage.md`](references/provenance-coverage.md). |
-| `scripts/` | **6** stdlib engineering calculators (`gci.py`, `yplus.py`, `units_check.py` with 3D force-balance & table-range checks, `rainflow.py`, `mac.py`, `hourglass_check.py`), `scripts/run_manifest_template.json`, provenance & eval helpers — covered by **86** calculator test functions in `tests/test_scripts.py` (CI on Python 3.10–3.13). |
+| `scripts/` | **6** stdlib engineering calculators (`gci.py`, `yplus.py`, `units_check.py` with 3D force-balance, table-range, thermal-bounds, load-parity & CAD-mesh parity checks, `rainflow.py`, `mac.py`, `hourglass_check.py`), `scripts/run_manifest_template.json`, provenance & eval helpers — covered by **89** calculator test functions in `tests/test_scripts.py` (CI on Python 3.10–3.13). |
 | [`examples/`](examples/) | Runnable calculator examples (`gci-known-values`, `units-density-corruption`), a text refusal template (`single-mesh-claim-refusal`), and an end-to-end 3D thermal-radiation visual V&V walkthrough (`open-cryostat-thermal-vv`). |
-| [`evals/`](evals/) | **31** frozen offline decision/routing cases (`evals/prompts.json`, including 4 paired `accept`/`withhold` A/B controls and an identical-data comparison-vs-absolute pair), neutral JSON scorer (`scripts/run_skill_evals.py`), and opt-in paired runner (`scripts/live_eval.py`). |
+| [`evals/`](evals/) | **40** frozen offline decision/routing cases (`evals/prompts.json`, including 8 paired `accept`/`withhold` A/B controls and an identical-data comparison-vs-absolute pair), neutral JSON scorer (`scripts/run_skill_evals.py`), and opt-in paired runner (`scripts/live_eval.py`). |
 | Manifests | `skills_index.json`, `references_index.json`, `agents/openai.yaml`, `.claude-plugin/plugin.json`. |
 
 - **Scope:** static, modal, buckling, nonlinear, contact, thermal/cryogenic/vacuum, CFD/CHT, EM, vibro-acoustics/NVH,
@@ -160,9 +160,9 @@ Only a corroborated **PASS** exits `0` (`INCONCLUSIVE` = `1`, `REJECT`/`FAIL` = 
 
 | Layer | Current status |
 |---|---|
-| Calculators & examples | Automated CI tests (`86` calculator test functions + example/metadata/eval tests) on Python 3.10–3.13. |
+| Calculators & examples | Automated CI tests (`89` calculator test functions + example/metadata/eval tests) on Python 3.10–3.13. |
 | Router claims | Selected claims mapped in [`references/claims-validation.md`](references/claims-validation.md): 39 `SOURCE-BACKED` and 14 `QUALIFIED` (not an independent audit certificate). |
-| Reference provenance | Partial confidence tagging (`[AUTHOR-VERIFIED]`, `[DOCS-ONLY]`, `[VERIFIED-web]`, `[NEEDS-HW-TEST]`); **11/30** guidance files tagged (`17` `[AUTHOR-VERIFIED]` notes, [`references/provenance-coverage.md`](references/provenance-coverage.md)). Smoke-test untagged automation recipes on your own install first. |
+| Reference provenance | Partial confidence tagging (`[AUTHOR-VERIFIED]`, `[DOCS-ONLY]`, `[VERIFIED-web]`, `[NEEDS-HW-TEST]`); **14/30** guidance files tagged (`32` `[AUTHOR-VERIFIED]` notes, [`references/provenance-coverage.md`](references/provenance-coverage.md)). Smoke-test untagged automation recipes on your own install first. |
 | Measured agent uplift | Not yet proven end-to-end on a 3D multi-solver benchmark; [`evals/RESULTS.md`](evals/RESULTS.md) records historical text trials and a frozen offline rubric. |
 
 Full boundaries and open gaps are documented in [`EVIDENCE.md`](EVIDENCE.md).

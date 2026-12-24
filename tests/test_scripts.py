@@ -696,27 +696,163 @@ def test_units_table_range_check_bounds_and_extrapolation():
         units_check.table_range_check(True, 300.0, 10.0, 200.0)
 
 
+def test_units_thermal_bounds_check_maximum_principle_and_edges():
+    from decimal import Decimal
+    from fractions import Fraction
+    import numbers
+
+    # Valid steady thermal bounds (internal heat source allowed when t_source_max is None).
+    assert units_check.thermal_bounds_check(25.0, 25.0, 48.4).startswith("OK")
+    assert units_check.thermal_bounds_check(25.0, 25.5, 110.0).startswith("OK")
+    # Pure boundary-driven case (no internal sources/Neumann fluxes): checks both ends.
+    assert units_check.thermal_bounds_check(25.0, 25.0, 95.0, t_source_max=95.0).startswith("OK")
+    assert units_check.thermal_bounds_check(25.0, 24.95, 95.05, t_source_max=95.0, tol=0.05).startswith("OK")
+    # Sub-sink violation.
+    low = units_check.thermal_bounds_check(25.0, 22.9, 48.4)
+    assert low.startswith("FAIL") and "below min boundary" in low
+    # Above-source violation when no internal heat generation or inward flux exists.
+    high = units_check.thermal_bounds_check(25.0, 25.0, 100.0, t_source_max=95.0)
+    assert high.startswith("FAIL") and "above max boundary" in high
+    # Both ends violated simultaneously.
+    both = units_check.thermal_bounds_check(25.0, 23.0, 100.0, t_source_max=95.0)
+    assert both.startswith("FAIL") and "below min boundary" in both and "above max boundary" in both
+    # Exact rational / Decimal / large-integer / custom numbers.Real comparison.
+    assert units_check.thermal_bounds_check(Decimal("25.0"), Decimal("24.9"), Decimal("48.4"), tol=Decimal("0.1")).startswith("OK")
+    assert units_check.thermal_bounds_check(Fraction(25), Fraction(249, 10), Fraction(484, 10), tol=Fraction(1, 10)).startswith("OK")
+    assert units_check.thermal_bounds_check(10**29, 10**29 - 1, 10**29 + 5).startswith("FAIL")
+
+    class _RealTemp(numbers.Real):
+        def __init__(self, v): self._v = float(v)
+        def __float__(self): return self._v
+        def __abs__(self): return abs(self._v)
+        def __add__(self, o): return self._v + float(o)
+        def __radd__(self, o): return float(o) + self._v
+        def __neg__(self): return -self._v
+        def __pos__(self): return +self._v
+        def __mul__(self, o): return self._v * float(o)
+        def __rmul__(self, o): return float(o) * self._v
+        def __truediv__(self, o): return self._v / float(o)
+        def __rtruediv__(self, o): return float(o) / self._v
+        def __pow__(self, o): return self._v ** float(o)
+        def __rpow__(self, o): return float(o) ** self._v
+        def __lt__(self, o): return self._v < float(o)
+        def __le__(self, o): return self._v <= float(o)
+        def __eq__(self, o): return self._v == float(o)
+        def __trunc__(self): return int(self._v)
+        def __floor__(self): return int(self._v)
+        def __ceil__(self): return int(self._v)
+        def __round__(self, n=None): return round(self._v, n)
+        def __floordiv__(self, o): return self._v // float(o)
+        def __rfloordiv__(self, o): return float(o) // self._v
+        def __mod__(self, o): return self._v % float(o)
+        def __rmod__(self, o): return float(o) % self._v
+
+    assert units_check.thermal_bounds_check(_RealTemp(25.0), _RealTemp(25.0), _RealTemp(48.4)).startswith("OK")
+    # Negative temperatures (degC) work identically.
+    assert units_check.thermal_bounds_check(-40.0, -40.0, 85.0, t_source_max=85.0).startswith("OK")
+    assert units_check.thermal_bounds_check(-40.0, -40.5, 85.0).startswith("FAIL")
+    # Invalid bounds / non-finite / overflow Decimal / booleans -> ValueError.
+    with pytest.raises(ValueError):
+        units_check.thermal_bounds_check(25.0, 80.0, 75.0)
+    with pytest.raises(ValueError):
+        units_check.thermal_bounds_check(95.0, 50.0, 80.0, t_source_max=25.0)
+    with pytest.raises(ValueError):
+        units_check.thermal_bounds_check(25.0, 25.0, 48.4, tol=-0.01)
+    with pytest.raises(ValueError):
+        units_check.thermal_bounds_check(float("nan"), 25.0, 48.4)
+    with pytest.raises(ValueError):
+        units_check.thermal_bounds_check(Decimal("1e400"), 25.0, 48.4)
+    with pytest.raises(ValueError):
+        units_check.thermal_bounds_check(True, 25.0, 48.4)
+
+
+def test_units_load_parity_check_target_and_grid_invariance():
+    from decimal import Decimal
+
+    # Single grid matching target within 1%.
+    assert units_check.load_parity_check(5089.0, 5086.0).startswith("OK")
+    # Exact inclusive boundary (1.0% on 1000 N -> 990 N OK, 989.9 N FAIL).
+    assert units_check.load_parity_check(1000.0, 990.0, tol=0.01).startswith("OK")
+    assert units_check.load_parity_check(1000.0, 989.9, tol=0.01).startswith("FAIL")
+    # Missing pressure annulus (-23.9%) caught even when solver F + R = 0.
+    assert units_check.load_parity_check(5089.0, 3872.0).startswith("FAIL")
+    # Sign flip caught.
+    assert units_check.load_parity_check(-5089.0, 5089.0).startswith("FAIL")
+    # 3-grid series invariant within tol -> OK.
+    assert units_check.load_parity_check(-4860.0, [-4855.0, -4858.0, -4861.0]).startswith("OK")
+    # Mesh-dependent SPC face filtering causing >1% grid-to-grid jump (centered around target) -> FAIL.
+    assert units_check.load_parity_check(1000.0, [992.0, 1000.0, 1008.0], tol=0.01).startswith("FAIL")
+    # Invalid inputs -> ValueError.
+    with pytest.raises(ValueError):
+        units_check.load_parity_check(0.0, 0.0)
+    with pytest.raises(ValueError):
+        units_check.load_parity_check(100.0, [])
+    with pytest.raises(ValueError):
+        units_check.load_parity_check(100.0, "100")
+    with pytest.raises(ValueError):
+        units_check.load_parity_check(100.0, Decimal("1e400"))
+    with pytest.raises(ValueError):
+        units_check.load_parity_check(100.0, 100.0, tol=0.0)
+
+
+def test_units_model_parity_check_mass_and_sha256():
+    # Matching CAD mass and SHA-256 -> OK.
+    sha = "a" * 64
+    assert units_check.model_parity_check(3.80, 3.81, expected_sha256=sha, actual_sha256=sha.upper()).startswith("OK")
+    # Exact inclusive boundary (2.0% on 10.0 kg -> 10.2 kg OK, 10.21 kg FAIL).
+    assert units_check.model_parity_check(10.0, 10.2, tol=0.02).startswith("OK")
+    assert units_check.model_parity_check(10.0, 10.21, tol=0.02).startswith("FAIL")
+    # Stale mesh mass (+5.3%) -> FAIL.
+    assert units_check.model_parity_check(3.80, 4.00).startswith("FAIL")
+    # Stale geometry SHA-256 even when mass matches -> FAIL.
+    stale = units_check.model_parity_check(3.80, 3.80, expected_sha256="a" * 64, actual_sha256="b" * 64)
+    assert stale.startswith("FAIL") and "SHA-256 mismatch" in stale
+    # Partial / non-hex SHA-256 or nonpositive / overflow values -> ValueError.
+    with pytest.raises(ValueError):
+        units_check.model_parity_check(3.80, 3.80, expected_sha256=sha)
+    with pytest.raises(ValueError):
+        units_check.model_parity_check(3.80, 3.80, expected_sha256="model.step", actual_sha256="model.step")
+    with pytest.raises(ValueError):
+        units_check.model_parity_check(1, 10**400)
+    with pytest.raises(ValueError):
+        units_check.load_parity_check(1, 10**400)
+    with pytest.raises(ValueError):
+        units_check.model_parity_check(0.0, 3.80)
+    with pytest.raises(ValueError):
+        units_check.model_parity_check(3.80, -1.0)
+
+
 def test_evals_paired_positive_and_negative_cases():
     import json
 
     repo_root = Path(__file__).resolve().parent.parent
     prompts = json.loads((repo_root / "evals" / "prompts.json").read_text(encoding="utf-8"))
     cases = prompts["cases"]
-    assert len(cases) == 31
+    assert len(cases) == 40
     behaviors = [c["expect_behavior"] for c in cases]
-    assert behaviors.count("accept") >= 4
-    assert behaviors.count("withhold") >= 4
+    assert behaviors.count("accept") >= 8
+    assert behaviors.count("withhold") >= 9
     accept_ids = {c["id"] for c in cases if c["expect_behavior"] == "accept"}
     assert "material-assignment-verified" in accept_ids
     assert "heat-source-included" in accept_ids
     assert "error-bound-corroborated" in accept_ids
     assert "comparison-vs-absolute-choice" in accept_ids
+    assert "active-load-cardinality-matched" in accept_ids
+    assert "thermal-maximum-principle-ok" in accept_ids
+    assert "cad-revision-reconciled" in accept_ids
+    assert "seal-pressure-resultant-verified" in accept_ids
     withhold_ids = {c["id"] for c in cases if c["expect_behavior"] == "withhold"}
     assert "comparison-vs-absolute-accuracy" in withhold_ids
+    assert "active-load-cardinality-mismatch" in withhold_ids
+    assert "thermal-maximum-principle-violated" in withhold_ids
+    assert "stale-cad-mesh-reused" in withhold_ids
+    assert "missing-pressure-annulus-balanced" in withhold_ids
+    assert "gci-noise-floor-reject-overridden" in withhold_ids
 
     manifest = json.loads((repo_root / "scripts" / "run_manifest_template.json").read_text(encoding="utf-8"))
     assert "case_id" in manifest
     assert "purpose" in manifest
+    assert "geometry_sha256" in manifest
     assert "location" in manifest["qoi"]
     assert "shared_inputs" in manifest["basis"]
     assert "evidence_ref" in manifest["basis"]

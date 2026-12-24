@@ -20,7 +20,7 @@ The cores/parallel knobs are on **`Analysis.SolveConfigurations[0].SolveProcessS
 ```python
 sps = analysis.SolveConfigurations[0].SolveProcessSettings
 sps.MaxNumberOfCores  = 16        # physical cores
-sps.DistributeSolution = True     # DMP (distributed) — big speedup vs SMP
+sps.DistributeSolution = True     # DMP (distributed) — big speedup vs SMP (on standalone Linux headless, set False/SMP if MPI fails at startup; see §10)
 sps.ThreadsPerProcess  = 1
 ```
 
@@ -71,8 +71,9 @@ instead — see `ansys-thermal-contact-pitfalls.md` §2.)
   ("Failed to initialize Python.Runtime.dll"). pythonnet's supported CPython ceiling
   lags the latest release — **use a Python 3.11/3.12 (or 3.13) env** for OpenTD, or host
   OpenTD from **C#/.NET** or **MATLAB** instead.
-- The Claude Code harness **auto-backgrounds long shell solves** — **poll result/status
-  files**, don't rely on a completion notification.
+- Long solver runs may exceed CLI/RPC tool timeouts — write live progress (`.mntr`/`.sta`/`.out`)
+  to persistent disk and check run completion cleanly rather than holding a multi-hour synchronous
+  RPC call open (`driving-live-sessions.md`).
 
 ## 6. Workbench batch & archive
 
@@ -121,7 +122,8 @@ instead — see `ansys-thermal-contact-pitfalls.md` §2.)
 Field notes from headless Linux runs driving `pymechanical-mcp` / `launch_mechanical` on modern glibc hosts:
 - **Pass `batch=True` for headless Linux:** `launch_mechanical(batch=False)` opens a GUI session and hangs on hosts without GLX/X11.
 - **`glibc ≥ 2.41` (`PT_GNU_STACK`) silent `exit 5` hang:** `PyMechanical` suppresses child stderr into `DEVNULL` and waits up to 300 s on gRPC when `AnsysWBU.exe` exits immediately on executable-stack rejection (`exit 5`). Diagnose stderr directly; if confirmed, scope `GLIBC_TUNABLES=glibc.rtld.execstack=2` and the Ansys `MONO_PATH` (`aisol/bin/linx64`, `Addins/Simulation/bin/Linux64`, `Addins/Meshing/bin/Linux64`, `Framework/bin/Linux64`) strictly to the Mechanical launcher environment (never globally).
-- **Linux STEP import & buckling solver fallbacks:** confirm STEP reader availability on Linux headless builds — if native CAD import is unavailable, mesh/convert STEP → `.cdb` (e.g. via Gmsh/MAPDL) and import the mesh directly (`ExternalModel` / CDB). If linear perturbation buckling with `LANB` segfaults on a Linux build, switch the buckling eigensolver to `Subspace`.
+- **Linux STEP import, DMP fallback & buckling solver fallbacks:** confirm CAD reader availability on Linux headless builds — standalone Linux Mechanical often lacks native `.step`/`.sat`/`.x_t` CAD interfaces (`Geometry Interface not found`); the reliable mesh-import path is writing a blocked `.cdb` (e.g. via Gmsh/MAPDL) and loading it via `Model.AddModelImport()`. On standalone Linux Mechanical where default DMP (`DistributeSolution = True`) aborts immediately with *"An error occurred while starting the solver module"*, switch to SMP (`DistributeSolution = False`). If linear perturbation buckling (`PERTURB,BUCKLE`) with `LANB` segfaults on Linux, switch the buckling eigensolver to `Subspace`.
+- **IronPython 2.7 scripting & `tmpfs` restart I/O trap:** `ansys-mechanical` `run_python_script` executes under IronPython 2.7 (no f-strings, no `pathlib`, `print()` stdout is suppressed — return serialized strings via `json.dumps(...)` or write files). Saving/running directly in `/tmp` (`tmpfs`) can fail during linear-perturbation restarts with Fortran `Random write error on file unit = 3 / 16 (errno = 122)` even with gigabytes of free RAM — call `save_project()` onto a real disk filesystem (`ext4`/`btrfs`/`xfs`) before solving.
 - **MainWin deadlock & `/tmp` hygiene:** always close sessions cleanly (`disconnect_from_mechanical` / `mechanical.exit()`). If MainWin deadlocks and ignores `SIGTERM`, use the shipped `aisol/wbcleanup` utility and inspect stale `/tmp/Mw_<user>` state rather than blind `kill -9`; watch `/tmp` `tmpfs` quota on large solves so scratch writes do not exhaust RAM-backed `/tmp`.
 
 ## Cross-references

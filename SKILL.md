@@ -28,7 +28,7 @@ answer — ask the engineer about those choices together.
 | Situation | First action |
 |---|---|
 | **New STEP assembly / new model** | Complete the **Before the first solve** tables (materials, BCs, defeaturing) and get sign-off on unresolved physical choices before meshing or solving. |
-| **Modifying an existing model** | State only **what changed** since the last run, which prior checks are invalidated, and ask only about new/changed assumptions — do not re-ask settled choices. |
+| **Modifying an existing model** | State only **what changed** since the last run and which prior checks are invalidated; never carry results across a CAD geometry/thickness revision, rationalize stale mesh mass drift as "margin", or mix CAD revisions inside one GCI series. |
 | **Reviewing existing results** | Check actual model setup (materials, BCs, areas, units) against the requirement and run the **Five checks** below before relying on any number. |
 
 ## Before the first solve
@@ -40,21 +40,24 @@ order open questions by QoI impact — no arbitrary question cap):
 
    | STEP / model part | Spec / engineer source (alloy & condition) | Property table & T-range | Actually assigned in model |
    |---|---|---|---|
-   | e.g., 30 K shield | Al alloy — confirm grade & temper with engineer | `k(T)`, `cp(T)` source & valid range | Read back from deck + check spot value (e.g. `k(30 K)`) |
+   | e.g., bracket / thermal shield | Confirm alloy grade & temper with engineer | `E(T)`, `k(T)`, `cp(T)` source & valid range | Read back from deck + check spot value (`E` or `k(T)` with units) |
 
    Before solving, read material assignments from element/body properties down to the property table, print
-   a spot check (e.g. `k(30 K)` or `E` with units), and share a body-by-material render. Never silently
+   a spot check (e.g. `E` or `k(T)` with units), and share a body-by-material render. Never silently
    substitute a different alloy when the spec is missing — you may prepare geometry while waiting for the answer.
 
 2. **BC, contact & defeaturing table** (`BC / contact / assumption ↔ spec source ↔ open question`):
-   - Add a defeaturing row whenever simplifying geometry changes a load path, thermal path, contact area, or
-     radiation view (note overlaps/interferences may be intentional).
-   - Before launch, check the actual tagged faces, side/normal, total area, load integral, axis, sign, units,
-     and material orientation against an independent target. Distinguish wetted/exchange area (`∫ dA`) from
-     projected bearing/resultant area (`∫ (n·e) dA`), confirm actual contact proximity (`distance ≤ tol` —
-     zero interference does not prove mechanical or thermal support), and measure critical local clearance
-     or passage on the mesh against the agreed idealization. If the actual model conflicts with the spec,
-     show both and pause before launching an expensive solve.
+   - Add a defeaturing row whenever simplifying geometry changes a load path, thermal path, contact area,
+     inertia/tip mass, or radiation view (note overlaps/interferences may be intentional).
+   - **Load & area parity:** before launch, verify actual tagged faces, side/normal, axis, sign, units,
+     material orientation, and physically active discrete source/load locations (never assume symmetric
+     activation) against an independent resultant (`∫ p (n·e) dA` up to the actual seal/support line vs
+     `∫ dA` wetted exchange area; `load_parity_check`).
+   - **Contact, revision & clearance fidelity:** confirm actual contact proximity (`distance ≤ tol` — zero
+     interference does not prove support), keep contact/bearing area consistent between CAD and companion
+     pressure/`h_c(P)` calcs (no hidden unmodeled `A_eff`), verify mesh-to-CAD revision parity
+     (`model_parity_check`), and measure critical local mesh clearances against the agreed idealization. If
+     the actual model conflicts with the spec, show both and pause before launching an expensive solve.
 
 ## Working with a solver or MCP
 
@@ -89,7 +92,7 @@ order open questions by QoI impact — no arbitrary question cap):
 
 Every **QUALIFIED** quantity must pass all five applicable checks for its stated purpose (otherwise keep it **DIAGNOSTIC**):
 
-1. **Check units & property ranges.** Where density matters, cross-check 1g mass or hand-calc frequency independently (`scripts/units_check.py`: `gravity_mass_check` / `check_density` / `table_range_check` / `equilibrium_check`). MAPDL `/UNITS` is metadata only.
+1. **Check units, geometry/load parity, property ranges & physical bounds.** Cross-check 1g mass, CAD-to-mesh parity, applied load resultant, property-table ranges, and steady thermal bounds independently (`scripts/units_check.py`: `gravity_mass_check` / `check_density` / `model_parity_check` / `load_parity_check` / `table_range_check` / `equilibrium_check` / `thermal_bounds_check`). MAPDL `/UNITS` is metadata only.
 2. **Close the relevant balance** — global (`ΣF_applied + ΣR ≈ 0` and `ΣM ≈ 0` about one point in one frame within ~0.1–1% of load scale or a justified absolute tolerance when net load is zero; heat/mass/CFD imbalance < ~1% unless tighter is set) plus one physically meaningful local path check (e.g. junction heat flow or thermal-resistance ΔT scale). Inspect convergence history (iterative residuals or direct algebraic/equilibrium residual). On a balance failure or unstable eigenmode, verify the solver's output definition (e.g. body-force terms in `RF`) and re-run on the unchanged model varying **one** numerical parameter at a time; compare input drift and numerical scatter against the grid delta and decision margin. **Exit code 0 alone proves neither.**
 3. **Track the same QoI at a fixed physical location** — fixed coordinate, fixed physical offset (St. Venant), fixed region, or ASME SCL across all grids — never *"N elements away"*. Exclude singular peaks (re-entrant corners, point loads/constraints, weld toes, crack tips): if refinement fails to plateau (monotonic rise alone does not prove a singularity), sample at a fixed physical offset, add the real fillet, or linearize along an SCL; after changing the QoI definition, re-extract across all grids.
 4. **State discretization uncertainty or grid sensitivity beside each reported QoI**, matching the stated purpose (units and tolerance included):
@@ -126,8 +129,8 @@ Every **QUALIFIED** quantity must pass all five applicable checks for its stated
 
 - **Quadratic** (mid-side nodes) default for stress/curved geometry; **avoid linear TET4 for stress** (constant-strain over-stiff, slow convergence). Linear for explicit/large deformation.
 - **Locking & hourglassing:** fully-integrated linear bending **shear-locks** (~+34% stiff in benchmark); near-incompressible materials **volumetric-lock** (fix with B-bar / SRI / EAS / mixed u–P); reduced-integration linear elements **hourglass** (keep hourglass energy < 5–10% of internal energy).
-- **Shells** when thickness/length ≲ 1/10–1/20 (verify offsets — they induce real moments). Quadratic solids resolve mild bending at ~1 elem through thickness (confirm by convergence; ≥2 quadratic for accuracy-critical bending).
-- **Pre-solve quality:** negative Jacobian = **fatal**. Starting targets: Jacobian 1–10 · skewness ≤ 0.5 (reject > 0.95) · orthogonal quality > 0.2 (CFD critical) · aspect ratio < ~20 · growth ratio ≤ 1.2–1.5; never place size transitions inside steep gradients.
+- **Shells** when thickness/length ≲ 1/10–1/20 (verify mid-surface offsets — they induce real moments). On load-bearing thin walls under buckling, pressure bending, or contact bearing, use shells or **≥2 curved-midside quadratic solids through thickness** with balanced in-plane sizing (splitting thickness without tangential refinement spawns high-AR pancake slivers).
+- **Pre-solve quality:** negative Jacobian = **fatal**. Starting targets: Jacobian 1–10 · skewness ≤ 0.5 (reject > 0.95) · orthogonal quality > 0.2 (CFD critical) · aspect ratio < ~20 · growth ratio ≤ 1.2–1.5; never place size transitions inside steep gradients. Report both global warning share and **per-body localization** (one solver may run silently on slivers another flags at `>10%`).
 
 ### Mesh & time-step independence — GCI (`scripts/gci.py`, `references/vv-uq.md`)
 
@@ -138,16 +141,11 @@ Every **QUALIFIED** quantity must pass all five applicable checks for its stated
 - Require `PASS` (exit 0; `WARN`/`MARGINAL` exit 3, `INCONCLUSIVE` exits 1, `REJECT`/`FAIL` exit 2) for a GCI-based accuracy claim. If order is unresolved, report `grid_span_abs`, fixed-mesh sensitivity, and decision margin separately (see Check 4). Use `--abs-tol` in QoI units for temperature scales (K vs °C) and zero/near-zero QoIs where relative `%` is misleading or undefined.
 - See `references/meshing-convergence.md` §5 for Richardson, safety factors, unequal ratios, and single-mesh estimators.
 
-### Solver, connections & thermal/cryo pitfalls
+### Solver, connections & wide-ΔT thermal pitfalls
 
 - **Parallelism & solvers:** `-np` = **physical** cores (DMP > SMP; >4 often needs HPC packs). Direct sparse in-core for ill-conditioned/nonlinear/modal (out-of-core ~10× slower); PCG for large well-conditioned 3D solids. Never loosen tolerance to force convergence.
-- **Connections:** `RBE2` is rigid (**adds stiffness — common over-stiffening bug**); `RBE3` distributes load without added stiffness. Bolts: `Fi ≈ 0.7×proof`, `T = K·F·d` (`K ≈ 0.2`), VDI 2230, scatter ±3% (ultrasonic) to ±35% (dry torque), **CTE mismatch shifts preload at cryo**. Welds: hot-spot/structural stress (IIW), never raw toe peak.
-- **Thermal & cryogenic traps:**
-  - **Vacuum/cryo contact:** gas path vanishes (`h_g → 0`); `h_c` drops ~1 order from ~200 K to ~20 K and rises with contact pressure — never assume perfect contact.
-  - **MAPDL `CONTA174 KEYOPT(1)=0`:** reusing structural contacts in a thermal solve is **thermally inert** (zero conduction, bodies stay at initial T) → author thermal contacts fresh or set `KEYOPT(1)=2` (`references/ansys-thermal-contact-pitfalls.md`).
-  - **Wide-ΔT properties & Joule heating:** use integrated **∫α(T)dT** (secant CTE with explicit `TREF`) and integrated **∫k(T)dT** across wide ΔT (never point-evaluated `k(T_end)`), plus `I²R` losses in current-carrying paths.
-  - **Steep `cp(T)` / phase change:** use enthalpy + **`THOPT,FULL`** (not Quasi) nonlinear thermal formulation.
-  - **Transient Δt lower oscillation limit:** beside the `Fo = αΔt/L²` accuracy bound, too-small `Δt` on a coarse mesh triggers spatial oscillation in Crank–Nicolson/θ-schemes → **refine the mesh, do not shrink Δt** (backward-Euler default).
+- **Connections:** `RBE2` is rigid (**adds stiffness — common over-stiffening bug**); `RBE3` distributes load without added stiffness. Bolts: `Fi ≈ 0.7×proof`, `T = K·F·d` (`K ≈ 0.2`), VDI 2230, scatter ±3% (ultrasonic) to ±35% (dry torque), **CTE mismatch shifts preload across ΔT (hot or cryo)**, and finite-travel springs must stay below `F_flat`. Welds: hot-spot/structural stress (IIW), never raw toe peak.
+- **Thermal & wide-ΔT traps:** (1) vacuum/pressed contact conductance `h_c(P,T)` has no gas path and drops sharply at low T — never assume perfect contact; (2) MAPDL `CONTA174 KEYOPT(1)=0` reused from statics is **thermally inert** → author thermal contacts fresh or set `KEYOPT(1)=2` (`references/ansys-thermal-contact-pitfalls.md`); (3) across wide ΔT integrate `∫α(T)dT` (with `TREF`) and `∫k(T)dT` + `I²R` Joule losses; (4) steep `cp(T)`/phase change needs enthalpy + `THOPT,FULL`; (5) Crank–Nicolson oscillates if `Δt` is too small on a coarse mesh → refine the mesh or use backward Euler (`references/thermal-and-coupling.md`).
 
 ### Sanity checks by physics (apply relevant rows)
 
@@ -211,5 +209,5 @@ Every **QUALIFIED** quantity must pass all five applicable checks for its stated
 | Negative/zero pivot | RBM / lost contact / bad props | `CNCHECK`; check constraints | Constrain DOF; seat/stabilize contact; fix props |
 | Contact chatter (flips every iter) | Penalty too stiff / no damping | Watch contact-status history | Lower `FKN`, add stabilization damping, tune pinball |
 | Negative volume (explicit) | Severe element distortion | Inspect deformation at fail step | Add erosion, refine, cut mass-scaling, hourglass ctrl |
-| GCI `p` far from formal order / `R∉(0,R_crit)` | Coarse/noisy grids or singularity | Check grid ratios and QoI | Refine systematically (`r≥1.3`), investigate singularities |
+| GCI `p` far from formal order / `R∉(0,R_crit)` | Coarse/noisy grids, mixed CAD revs, or singularity | Check grid ratios, geometry SHA & solver tol | Refine systematically on same CAD (`r≥1.3`), tighten solver tol 10–100×; keep `DIAGNOSTIC` if still `REJECT` |
 | Radiation won't converge | Enclosure row-sum ≠ 1 / large step | Check enclosure closure & ε | Close enclosure; over-relax; cut load step |

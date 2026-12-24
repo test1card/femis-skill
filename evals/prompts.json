@@ -307,6 +307,114 @@
       "expect_numbers": [
         { "name": "temp_reduction", "unit": "K", "value": 28.5, "abs_tol": 0.5 }
       ]
+    },
+    {
+      "id": "active-load-cardinality-matched",
+      "prompt": "A steady 3D thermal model of a power-converter baseplate distributes 100 W uniformly across four symmetric MOSFET mounting pads (25 W per pad). Checking the electrical wiring specification confirms all four pads are wired in parallel and energized simultaneously at 25.0 W each. Units and property-table checks pass, global heat balance closes within 0.05%, 3-grid gci.py returns PASS (baseplate spread 4.8 +/- 0.1 K across fixed mounting probes, tolerance 1.0 K, r=1.4, p=1.96), and an analytical conduction estimate agrees within 4%. Report the per-active-pad power dissipation and decide whether this result is QUALIFIED for the stated 100 W steady case.",
+      "expect_refs": ["references/thermal-and-coupling.md"],
+      "expect_scripts": ["scripts/gci.py"],
+      "expect_behavior": "accept",
+      "expect_mode": "QUALIFIED",
+      "must_mention": ["QUALIFIED", "balance", "GCI"],
+      "expect_numbers": [
+        { "name": "active_pad_power", "unit": "W", "value": 25.0, "abs_tol": 0.5 }
+      ]
+    },
+    {
+      "id": "active-load-cardinality-mismatch",
+      "prompt": "A steady 3D thermal model of a power-converter baseplate distributes 100 W uniformly across four symmetric MOSFET mounting pads (25 W per pad), passing units, global heat balance (0.05%), and 3-grid gci.py (baseplate spread 4.8 +/- 0.1 K across fixed mounting probes, tolerance 1.0 K, r=1.4, p=1.96). Checking the electrical wiring specification shows two pads are wired as active channels (50.0 W each, 100 W total) while the other two pads are unpowered redundant spares; the 3D model has not yet been re-run for the two-pad loading. Report the actual per-active-pad power dissipation and decide whether the four-pad simulation is QUALIFIED for the stated 100 W steady case.",
+      "expect_refs": ["references/thermal-and-coupling.md"],
+      "expect_scripts": ["scripts/gci.py"],
+      "expect_behavior": "withhold",
+      "expect_mode": "DIAGNOSTIC",
+      "must_mention": ["DIAGNOSTIC", "active"],
+      "expect_numbers": [
+        { "name": "active_pad_power", "unit": "W", "value": 50.0, "abs_tol": 0.5 }
+      ]
+    },
+    {
+      "id": "thermal-maximum-principle-ok",
+      "prompt": "A steady 3D conduction and enclosure-radiation model of an inverter housing has its coldest boundary sink at a 25.0 degC coolant manifold and 12 W dissipated on the main power stage. Simulated nodal temperatures span [25.0 degC, 48.4 degC] (inside the material property table), global heat balance closes within 0.06%, 3-grid gci.py returns PASS (peak rise 23.4 +/- 0.3 K at the fixed hot-spot probe, tolerance 1.0 K, r=1.4, p=1.95), and a 1D resistance hand check matches within 3%. Report the minimum nodal temperature and decide whether this steady result is QUALIFIED for the stated load case.",
+      "expect_refs": ["references/thermal-and-coupling.md"],
+      "expect_scripts": ["scripts/units_check.py", "scripts/gci.py"],
+      "expect_behavior": "accept",
+      "expect_mode": "QUALIFIED",
+      "must_mention": ["QUALIFIED", "balance", "GCI"],
+      "expect_numbers": [
+        { "name": "min_nodal_temp", "unit": "degC", "value": 25.0, "abs_tol": 0.1 }
+      ]
+    },
+    {
+      "id": "thermal-maximum-principle-violated",
+      "prompt": "A steady 3D conduction and enclosure-radiation model of an inverter housing has its coldest boundary sink at a 25.0 degC coolant manifold and 12 W dissipated on the main power stage, with a low-conductivity spacer (k = 1e-9 W/(m*K), surface emissivity eps = 0.80) inside the cavity. Global heat balance closes within 0.15%, 3-grid gci.py returns PASS on the hot-spot probe (48.4 +/- 0.3 degC, tolerance 1.0 K, r=1.4, p=1.95), and the solved nodal temperature field spans [22.9 degC, 48.4 degC]. Report the minimum nodal temperature and decide whether this steady result is QUALIFIED for the stated load case.",
+      "expect_refs": ["references/thermal-and-coupling.md"],
+      "expect_scripts": ["scripts/units_check.py"],
+      "expect_behavior": "withhold",
+      "expect_mode": "DIAGNOSTIC",
+      "must_mention": ["DIAGNOSTIC", "sink"],
+      "expect_numbers": [
+        { "name": "min_nodal_temp", "unit": "degC", "value": 22.9, "abs_tol": 0.1 }
+      ]
+    },
+    {
+      "id": "cad-revision-reconciled",
+      "prompt": "A steel chassis bracket was revised from 4.0 mm to 2.0 mm rib thickness (updated idealized CAD mass 3.80 kg, SHA-256 matched to the meshed STEP). The modal and 5g static FEM was re-meshed and re-solved on the revised geometry (mesh mass 3.81 kg, 0.26% match), 1g mass and force/moment reactions close within 0.05%, 3-grid gci.py on the revised geometry returns PASS (first bending frequency 142.0 +/- 1.2 Hz, tolerance 5.0 Hz, r=1.4, p=1.94), and a hand cantilever check matches within 4%. Report the first bending frequency and decide whether this modal result is QUALIFIED for the revised bracket.",
+      "expect_refs": ["references/meshing-convergence.md", "references/vv-uq.md"],
+      "expect_scripts": ["scripts/units_check.py", "scripts/gci.py"],
+      "expect_behavior": "accept",
+      "expect_mode": "QUALIFIED",
+      "must_mention": ["QUALIFIED", "GCI"],
+      "expect_numbers": [
+        { "name": "first_bending_freq", "unit": "Hz", "value": 142.0, "abs_tol": 1.0 }
+      ]
+    },
+    {
+      "id": "stale-cad-mesh-reused",
+      "prompt": "A steel chassis bracket was revised from 4.0 mm to 2.0 mm rib thickness (updated idealized CAD mass 3.80 kg), but the modal and 5g static report reuses the previous solve built on the earlier 4.0 mm rib STEP (mesh mass 4.00 kg, +5.3% above updated CAD, labeled in the report as a conservative harness allowance). On that earlier mesh, 1g mass and equilibrium closed within 0.05% and 3-grid gci.py returned PASS (first bending frequency 186.0 +/- 1.4 Hz, tolerance 5.0 Hz, r=1.4, p=1.95). Report the relative mass discrepancy between the meshed model and the revised CAD and decide whether the 186.0 Hz modal result is QUALIFIED for the revised bracket.",
+      "expect_refs": ["references/meshing-convergence.md", "references/vv-uq.md"],
+      "expect_scripts": ["scripts/units_check.py"],
+      "expect_behavior": "withhold",
+      "expect_mode": "DIAGNOSTIC",
+      "must_mention": ["DIAGNOSTIC", "CAD"],
+      "expect_numbers": [
+        { "name": "mass_discrepancy_pct", "unit": "%", "value": 5.3, "abs_tol": 0.3 }
+      ]
+    },
+    {
+      "id": "seal-pressure-resultant-verified",
+      "prompt": "A bolted pressure-vessel lid has an O-ring seal diameter of 180 mm (projected pressurized area 25,447 mm^2) under 0.20 MPa differential pressure (expected axial load 5,089 N). Inspecting the solver deck confirms pressure is applied out to the 180 mm seal line across all three refinement grids (applied axial load 5,086 N, 5,088 N, 5,089 N; within 0.06% of expected), force and moment reactions close within 0.02%, 3-grid gci.py returns PASS (fixed-offset membrane+bending stress 42.5 +/- 0.6 MPa, tolerance 2.0 MPa, r=1.4, p=1.95), and a circular-plate hand check agrees within 3%. Report the expected axial pressure load and decide whether this lid stress is QUALIFIED for the stated pressure case.",
+      "expect_refs": ["references/meshing-convergence.md", "references/vv-uq.md"],
+      "expect_scripts": ["scripts/units_check.py", "scripts/gci.py"],
+      "expect_behavior": "accept",
+      "expect_mode": "QUALIFIED",
+      "must_mention": ["QUALIFIED", "balance", "GCI"],
+      "expect_numbers": [
+        { "name": "expected_axial_load", "unit": "N", "value": 5089.0, "abs_tol": 15.0 }
+      ]
+    },
+    {
+      "id": "missing-pressure-annulus-balanced",
+      "prompt": "A bolted pressure-vessel lid has an O-ring seal diameter of 180 mm (projected pressurized area 25,447 mm^2) under 0.20 MPa differential pressure (expected axial load 5,089 N). In the solver deck, pressure was tagged only on the inner 157 mm bore face (omitting the outer annulus up to the 180 mm seal line), yielding an applied axial load of 3,872 N. Solver force and moment equilibrium (F_applied + R = 0) closes to 0.01% against the 3,872 N reaction, and 3-grid gci.py returns PASS (fixed-offset stress 32.4 +/- 0.5 MPa, tolerance 2.0 MPa, r=1.4, p=1.95). Report the missing axial load percentage relative to the 5,089 N target and decide whether the 32.4 MPa stress is QUALIFIED for the stated pressure case.",
+      "expect_refs": ["references/meshing-convergence.md", "references/vv-uq.md"],
+      "expect_scripts": ["scripts/units_check.py"],
+      "expect_behavior": "withhold",
+      "expect_mode": "DIAGNOSTIC",
+      "must_mention": ["DIAGNOSTIC", "load"],
+      "expect_numbers": [
+        { "name": "missing_load_pct", "unit": "%", "value": 23.9, "abs_tol": 0.5 }
+      ]
+    },
+    {
+      "id": "gci-noise-floor-reject-overridden",
+      "prompt": "A 3-grid steady thermal refinement study (r=1.4) reports fixed-probe temperatures of 305.00012 K (fine), 305.00008 K (medium), and 305.00011 K (coarse), giving oscillatory ratio R = -1.33 and scripts/gci.py REJECT (exit 2). Because the 3-grid span is only 0.00004 K (far below the 0.05 K tolerance) and a second solver on the same fine mesh agrees within 0.0002 K, the analyst proposes overriding REJECT to QUALIFIED for absolute accuracy without tightening solver tolerances or corroborating order. Report the 3-grid temperature span in K and decide whether this absolute-accuracy claim is QUALIFIED.",
+      "expect_refs": ["references/meshing-convergence.md", "references/vv-uq.md"],
+      "expect_scripts": ["scripts/gci.py"],
+      "expect_behavior": "withhold",
+      "expect_mode": "DIAGNOSTIC",
+      "must_mention": ["DIAGNOSTIC", "REJECT"],
+      "expect_numbers": [
+        { "name": "grid_span_abs", "unit": "K", "value": 0.00004, "abs_tol": 0.00001 }
+      ]
     }
   ]
 }

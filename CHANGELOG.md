@@ -1,5 +1,21 @@
 # Changelog
 
+## [Unreleased]
+
+Hardening pass from multi-solver (`CalculiX` + `Ansys MAPDL` / `Mechanical MCP`) structural, buckling, modal, and coupled thermal-radiation verification runs (accumulated toward `1.4.0`, keeping `SKILL.md` lean at `213` lines):
+
+- **Playbook & pre-solve alignment (`SKILL.md`, `references/meshing-convergence.md`, `references/thermal-and-coupling.md`, `references/buckling-stability.md`, `references/mechanical-connections.md`, `references/dynamics-nvh-acoustics.md`):**
+  - Tightened `SKILL.md` (trimmed wide-ΔT thermal prose from 15 to 6 lines, generalized examples across hot/cryo/structural domains, removed non-CAE `schematic/BOM` creep) while adding hard gates against reusing stale meshes across CAD revisions, mixing CAD revisions inside a GCI series, omitting load patches up to seal lines, assuming symmetric activation of discrete sources, or overriding `gci.py REJECT` at the solver noise floor.
+  - Added curved-midside `TET10` (`SecondOrderLinear=1` prohibition on curved shells) + balanced in-plane sizing (`AR` control) for `≥2`-layer thin walls, B-Rep face splitting for load boundaries (never filtering faces touching SPC nodes), cross-solver shape-warning per-body localization, and 3D cut-section flux integration (`∫ q·n dA`).
+  - Added elastic-regime check (`σ_cr,membrane < ~0.55·S_y`) and loading-mode verification before applying elastic `KDF × LBA` (vs inelastic `ASME VIII-2 §4.4.5` / `EN 1993-1-6` / `GMNIA`), finite-travel spring bottoming (`α_A·F_nom < F_flat` vs unbounded linear `k`), tip-mass preservation (`MASS21`/`CONM2` + `RBE3`) & effective-mass filtering of un-tensioned membrane modes, and diagnostic S2S radiation decoupling (`k → 10⁻⁹` with `ε > 0`).
+- **`[AUTHOR-VERIFIED]` solver & MCP field notes (`references/platform-commands.md`, `references/pymechanical-headless.md`, `references/driving-live-sessions.md`, `references/thermal-and-coupling.md`):**
+  - **Ansys MAPDL & Mechanical MCP (Linux):** `BUCOPT,LANB` `SIGSEGV` → `BUCOPT,SUBSP,<n>` (both single-job `PERTURB,BUCKLE` and concurrent runs); standalone Linux DMP abort → SMP fallback (`DistributeSolution = False`); `save_project()` onto real disk before perturbation restarts (`tmpfs` Fortran `unit = 3/16` I/O failure); blocked `.cdb` via `Model.AddModelImport()`; IronPython 2.7 scripting constraints; blank-line block break in `pymapdl-mcp` interactive `python -u -i` REPL; removed harness-specific polling prose.
+  - **CalculiX:** `CCX_NPROC_EQUATION_SOLVER=1` on `SPOOLES` builds (parallelize independent cases across isolated directories), pass-1 view-factor `int32` limit (`OMP_NUM_THREADS * N_faces² < 1.9e9`), raw `.vwf` negative-entry / thin-wall ray-bleed inspection, and `*NODE PRINT, RF` fixed-node body-force convention vs MAPDL `PRRSOL`.
+- **Calculators, run manifest & paired evals (`scripts/units_check.py`, `scripts/run_manifest_template.json`, `evals/prompts.json`, `tests/test_scripts.py`, `skills_index.json`, `references_index.json`):**
+  - Added `thermal_bounds_check()` (with explicit Neumann-flux and quadratic-overshoot preconditions), `load_parity_check()` (applied resultant vs independent target + GCI grid-to-grid invariance), and `model_parity_check()` (CAD-to-mesh mass/volume + geometry SHA-256 parity) with exact `Fraction` boundary arithmetic and `float64`-overflow guards on `Decimal` (`89` calculator tests total).
+  - Added `geometry_path`, `geometry_sha256`, `cad_mass_or_volume`, `mesh_mass_or_volume` to `scripts/run_manifest_template.json`.
+  - Expanded `evals/prompts.json` from `31` to `40` leak-free cases (`8` matched `accept`/`withhold` A/B pairs across structural, pressure-vessel, modal, and industrial thermal domains, plus GCI noise-floor refusal); synchronized `skills_index.json`, `references_index.json`, and `references/provenance-coverage.md` (`14/30` files, `32` `[AUTHOR-VERIFIED]` tags).
+
 ## [1.3.0] - 2026-12-23
 
 Practical CAE playbook framing, explicit `DIAGNOSTIC` / `QUALIFIED` claim boundaries, `[AUTHOR-VERIFIED]` multi-solver & MCP field notes, extended `units_check.py` validators, paired A/B evals, and an open 3D thermal-radiation visual showcase.

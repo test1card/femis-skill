@@ -83,7 +83,9 @@ Each driver has a quirk that silently returns nothing if you ignore it:
 - **PyWorkbench / `runwb2 -B -R` IronPython journals: stdout is not piped back.** Write results to a JSON
   file in the working directory and read the file afterward.
 - **PyMAPDL** returns `*GET`, `mapdl.parameters`, and PyDPF arrays directly in headless mode without GUI
-  parameter promotion.
+  parameter promotion. Note that MCP wrappers executing `run_python_code` over an interactive `python -u -i`
+  REPL break multi-line `def`/`for` blocks on blank lines (corrupting the pipe) — omit blank lines inside
+  indented blocks, run standalone `.py` scripts, or prefer batched solver commands (`run_multiple_mapdl_commands`) `[AUTHOR-VERIFIED]`.
 
 ## Session lifecycle & hygiene
 

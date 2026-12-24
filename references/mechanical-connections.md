@@ -383,6 +383,8 @@ A raw FE peak stress at a weld toe is **mesh-dependent and meaningless** for fat
 
 **Ansys ↔ Nastran mapping:** Ansys CBUSH-equivalent is **`COMBIN14`** (per-DOF, multiple elements) or **`MATRIX27`** (one 6-DOF element), or the Mechanical **Bushing** connection (6×6 stiffness). Nastran spring family: `CELAS1-4` (scalar), `CBUSH` (6-DOF, recommended).
 
+**Finite-travel compliant elements (Belleville / wave springs, bump-stops):** never replace a finite-travel spring in a thermo-mechanical or contact-preload model with an unbounded linear `k` (`COMBIN14`/`CBUSH`) without checking that peak assembly force including tightening scatter (`α_A · F_nom`) stays below flat/solid bottoming (`F_max < F_flat`, `s < 0.75–0.85 · h_0`). Once bottomed into a rigid washer, tangent stiffness jumps to bolt stiffness and subsequent thermal contraction or gasket creep can collapse retained preload by an order of magnitude — model the actual nonlinear curve (`COMBIN39`, `*SPRING, NONLINEAR`, or explicit bottom-out stop) whenever load approaches `F_flat`. `[AUTHOR-VERIFIED]`
+
 ---
 
 ## 7. KINEMATIC JOINTS (mechanism / flexible multibody)
@@ -463,7 +465,7 @@ When a thermal or thermo-elastic model crosses a mechanical interface (bolted, c
 5. **Normal-Lagrange chatters** (pressure oscillates) and needs a direct solver → fall back to Augmented Lagrange; lower FKN; add stabilization; close the initial gap instead of cranking FKN.
 6. **FKN/FTOLN do nothing** for Normal-Lagrange or MPC formulations.
 6a. **NTS (node-to-segment) contact fails the patch test on non-matching meshes** → spurious contact pressures and lost convergence rate. For dissimilar meshes, large sliding, or when contact pressure is the deliverable, prefer **mortar / dual-Lagrange** (or Nitsche); if stuck on NTS, run a contact patch test first (§2a).
-7. **Bolt preload:** size for *max* preload (αA), guarantee clamp at *min*; apply in step 1, **LOCK** after; prefer displacement/adjustment input; **re-check bolt force after a thermal step** (CTE changes preload).
+7. **Bolt preload:** size for *max* preload (αA), guarantee clamp at *min*; apply in step 1, **LOCK** after; prefer displacement/adjustment input; **re-check bolt force after a thermal step** (CTE changes preload) and verify finite-travel live-loading springs stay below `F_flat` under `α_A · F_nom`.
 8. **Torque control is ±25–35%** — design against the minimum preload, not the nominal.
 9. **Weld fatigue: never report peak toe stress.** It never converges. Use nominal / hot-spot (extrapolate at the IIW-prescribed points on a t×t or ≤4 mm mesh) / notch stress, each with its matching FAT curve; don't mix definitions or add a mean-stress correction to a FAT class.
 10. **CBUSH/CFAST for fastener forces**, not RBE2 chains — mesh-independent, invariant, clean recovery.

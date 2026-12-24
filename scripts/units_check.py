@@ -12,7 +12,12 @@ This tool:
   (3) runs the 1g mass check:  sum(rho*V)*g  == total reaction under 1g (within ~1%),
   (4) checks 3D static force balance: |sum(F_applied) + sum(R_reaction)| / scale <= tol,
   (5) checks that simulated field bounds stay inside tabulated material property bounds
-      (many solvers silently flat-extrapolate outside [tab_min, tab_max]).
+      (many solvers silently flat-extrapolate outside [tab_min, tab_max]),
+  (6) checks steady-state thermal bounds against the elliptic maximum principle when
+      applicable (no unmodeled cooling sinks or prescribed boundary heat fluxes),
+  (7) checks applied load resultant parity against an independent target (and across
+      grids in a GCI series — catches missing pressure patches even when F + R = 0),
+  (8) checks CAD-to-mesh geometry/mass parity (catches stale FEM reused after CAD edits).
 
 In MAPDL/PyMAPDL `/UNITS` is METADATA ONLY -- it does not convert anything; you stay
 responsible for a coherent set. See SKILL.md "Consistent units".
@@ -23,6 +28,7 @@ from __future__ import annotations
 
 import math
 import numbers
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
@@ -82,6 +88,8 @@ def _exact_fraction(val: object, name: str) -> Fraction:
     if isinstance(val, Decimal):
         if not val.is_finite():
             raise ValueError(f"{name} must be a finite real number")
+        if not math.isfinite(float(val)):
+            raise ValueError(f"{name} overflows float64")
         return Fraction(val)
     if isinstance(val, numbers.Real):
         fv = float(val)
@@ -251,11 +259,11 @@ def equilibrium_check(
 
 
 def table_range_check(
-    tab_min: int | float | Decimal,
-    tab_max: int | float | Decimal,
-    sim_min: int | float | Decimal,
-    sim_max: int | float | Decimal,
-    tol: int | float | Decimal = 0,
+    tab_min: numbers.Real | Decimal,
+    tab_max: numbers.Real | Decimal,
+    sim_min: numbers.Real | Decimal,
+    sim_max: numbers.Real | Decimal,
+    tol: numbers.Real | Decimal = 0,
 ) -> str:
     """Verify simulated field bounds [sim_min, sim_max] stay inside tabulated property
     bounds [tab_min, tab_max]. Many FE solvers silently clamp (flat-extrapolate)
@@ -296,6 +304,176 @@ def table_range_check(
     )
 
 
+def thermal_bounds_check(
+    t_sink_min: numbers.Real | Decimal,
+    sim_min: numbers.Real | Decimal,
+    sim_max: numbers.Real | Decimal,
+    t_source_max: numbers.Real | Decimal | None = None,
+    tol: numbers.Real | Decimal = 0,
+) -> str:
+    """Steady-state thermal maximum-principle check.
+
+    Preconditions (verify before interpreting a FAIL as a numerical defect):
+    - `t_sink_min` must be the minimum across ALL boundary/ambient temperatures
+      (Dirichlet faces, convective bulk T_inf, and radiation ambient/space T_amb).
+      The lower bound `sim_min >= t_sink_min - tol` applies only when there are no
+      internal cooling sinks (q''' < 0, e.g. Peltier/endothermic) and no prescribed
+      outward Neumann heat-extraction fluxes (q''_out < 0).
+    - When `t_source_max` is supplied, the upper bound `sim_max <= t_source_max + tol`
+      applies ONLY to pure boundary-temperature-driven heat transfer with NEITHER
+      internal volumetric generation (q''' > 0) NOR prescribed inward boundary heat
+      fluxes (q''_in > 0, e.g. heaters or absorbed solar flux).
+    - On quadratic elements (TET10/SOLID291/DC3D10) across steep gradients, small
+      shape-function overshoots (~1e-2 to 5e-2 K) can occur near Dirichlet walls;
+      supply a justified small `tol` rather than rejecting benign roundoff.
+
+    Unit-agnostic (K or degC) with exact rational boundary comparisons.
+    """
+    d_sink = _exact_fraction(t_sink_min, "t_sink_min")
+    d_smin = _exact_fraction(sim_min, "sim_min")
+    d_smax = _exact_fraction(sim_max, "sim_max")
+    d_tol = _exact_fraction(tol, "tol")
+    if d_smin > d_smax:
+        raise ValueError("sim_min must be <= sim_max")
+    if d_tol < 0:
+        raise ValueError("tol must be non-negative")
+    d_src: Fraction | None = None
+    if t_source_max is not None:
+        d_src = _exact_fraction(t_source_max, "t_source_max")
+        if d_sink > d_src:
+            raise ValueError("t_sink_min must be <= t_source_max")
+
+    zero = Fraction(0)
+    below = (d_sink - d_smin) if d_smin < d_sink - d_tol else zero
+    above = (d_smax - d_src) if (d_src is not None and d_smax > d_src + d_tol) else zero
+    s_s0, s_s1 = _fmt_gap(d_smin), _fmt_gap(d_smax)
+    s_sink = _fmt_gap(d_sink)
+    s_tol = _fmt_gap(d_tol)
+    if below == zero and above == zero:
+        if d_src is not None:
+            return (
+                f"OK: simulated temperatures [{s_s0}, {s_s1}] satisfy boundary "
+                f"bounds [{s_sink}, {_fmt_gap(d_src)}] (tol={s_tol})."
+            )
+        return (
+            f"OK: simulated temperatures [{s_s0}, {s_s1}] stay at or above "
+            f"minimum boundary temperature {s_sink} (tol={s_tol})."
+        )
+    parts = []
+    if below > zero:
+        parts.append(f"below min boundary {s_sink} by {_fmt_gap(below)}")
+    if above > zero and d_src is not None:
+        parts.append(f"above max boundary {_fmt_gap(d_src)} by {_fmt_gap(above)}")
+    detail = ", ".join(parts)
+    return (
+        f"FAIL: simulated temperatures [{s_s0}, {s_s1}] violate steady thermal bounds "
+        f"({detail}) -- check ambient/sink temperatures, Neumann flux signs, "
+        "temperature offset (TOFFST/TABS), decoupled radiation surfaces, or mesh overshoot."
+    )
+
+
+def load_parity_check(
+    expected_resultant: numbers.Real | Decimal,
+    applied_loads: numbers.Real | Decimal | Sequence[numbers.Real | Decimal],
+    tol: numbers.Real | Decimal = 0.01,
+) -> str:
+    """Verify solver-echoed applied load resultant(s) match an independent target
+    and stay invariant across grids in a mesh-refinement series.
+
+    Catches missing pressure patches (e.g. flange annulus outside seal diameter)
+    that still satisfy global F + R = 0, and catches mesh-dependent load face
+    filtering (e.g. excluding faces touching SPC nodes) that shifts total load
+    between coarse and fine meshes.
+    """
+    exp_q = _exact_fraction(expected_resultant, "expected_resultant")
+    tol_q = _exact_fraction(tol, "tol")
+    if exp_q == 0:
+        raise ValueError("expected_resultant must be nonzero")
+    if tol_q <= 0:
+        raise ValueError("tol must be positive")
+    if isinstance(applied_loads, (str, bytes)):
+        raise ValueError("applied_loads must be a finite real number or non-empty sequence")
+    if isinstance(applied_loads, Sequence):
+        if len(applied_loads) == 0:
+            raise ValueError("applied_loads sequence must not be empty")
+        vals_q = [_exact_fraction(v, f"applied_loads[{i}]") for i, v in enumerate(applied_loads)]
+    else:
+        vals_q = [_exact_fraction(applied_loads, "applied_loads")]
+
+    abs_exp = abs(exp_q)
+    max_err_q = max(abs(v - exp_q) for v in vals_q)
+    span_q = max(vals_q) - min(vals_q)
+    try:
+        rel_err = float(max_err_q / abs_exp)
+        rel_span = float(span_q / abs_exp)
+        tol_f = float(tol_q)
+    except OverflowError as exc:
+        raise ValueError("load_parity_check ratio overflowed float64") from exc
+    if not (math.isfinite(rel_err) and math.isfinite(rel_span) and math.isfinite(tol_f)):
+        raise ValueError("load_parity_check ratio overflowed float64")
+    ok_target = max_err_q <= tol_q * abs_exp
+    ok_span = span_q <= tol_q * abs_exp
+    verdict = "OK" if (ok_target and ok_span) else "FAIL"
+    n = len(vals_q)
+    if n == 1:
+        return (
+            f"{verdict}: applied load {_fmt_gap(vals_q[0])} vs expected {_fmt_gap(exp_q)} "
+            f"(rel err {rel_err*100:.3f}%, tol {tol_f*100:.1f}%)."
+        )
+    return (
+        f"{verdict}: {n}-grid applied loads vs expected {_fmt_gap(exp_q)} "
+        f"(max rel err {rel_err*100:.3f}%, grid-to-grid span {rel_span*100:.3f}%, "
+        f"tol {tol_f*100:.1f}%)."
+    )
+
+
+def model_parity_check(
+    cad_ref: numbers.Real | Decimal,
+    mesh_val: numbers.Real | Decimal,
+    tol: numbers.Real | Decimal = 0.02,
+    expected_sha256: str | None = None,
+    actual_sha256: str | None = None,
+) -> str:
+    """Verify meshed FE model matches the current idealized CAD revision by mass/volume
+    and (optionally) geometry SHA-256 digest.
+
+    Catches stale FEM results silently reused after a CAD thickness/feature edit and
+    prevents rationalizing stale mass discrepancies as conservative margin.
+    """
+    cad_q = _exact_fraction(cad_ref, "cad_ref")
+    mesh_q = _exact_fraction(mesh_val, "mesh_val")
+    tol_q = _exact_fraction(tol, "tol")
+    if cad_q <= 0 or mesh_q <= 0 or tol_q <= 0:
+        raise ValueError("cad_ref, mesh_val, and tol must be positive")
+    if (expected_sha256 is None) != (actual_sha256 is None):
+        raise ValueError("provide both expected_sha256 and actual_sha256, or neither")
+    if expected_sha256 is not None and actual_sha256 is not None:
+        if not isinstance(expected_sha256, str) or not isinstance(actual_sha256, str):
+            raise ValueError("SHA-256 digests must be strings")
+        e_hex = expected_sha256.strip().lower()
+        a_hex = actual_sha256.strip().lower()
+        if not (re.fullmatch(r"[0-9a-f]{64}", e_hex) and re.fullmatch(r"[0-9a-f]{64}", a_hex)):
+            raise ValueError("SHA-256 digests must be 64-character hexadecimal strings")
+        if e_hex != a_hex:
+            return (
+                f"FAIL: geometry SHA-256 mismatch (expected {e_hex[:12]}..., "
+                f"got {a_hex[:12]}...) -- stale mesh/results from a different CAD revision."
+            )
+    err_q = abs(mesh_q - cad_q)
+    try:
+        rel = float(err_q / cad_q)
+        tol_f = float(tol_q)
+    except OverflowError as exc:
+        raise ValueError("model_parity_check ratio overflowed float64") from exc
+    if not (math.isfinite(rel) and math.isfinite(tol_f)):
+        raise ValueError("model_parity_check ratio overflowed float64")
+    verdict = "OK" if err_q <= tol_q * cad_q else "FAIL"
+    return (
+        f"{verdict}: mesh mass/volume {_fmt_gap(mesh_q)} vs idealized CAD {_fmt_gap(cad_q)} "
+        f"(rel diff {rel*100:.3f}%, tol {tol_f*100:.1f}%)."
+    )
+
+
 def _selftest() -> None:
     print("Coherent unit systems (steel):")
     print(f"{'system':>10} {'len':>4} {'force':>5} {'stress':>6} {'mass':>8} "
@@ -321,6 +499,15 @@ def _selftest() -> None:
     # Tabulated material property range check.
     print(table_range_check(4.0, 300.0, 4.1, 295.0))
     print(table_range_check(20.0, 300.0, 4.1, 295.0))
+    # Steady-state thermal maximum-principle check.
+    print(thermal_bounds_check(25.0, 25.0, 48.4))
+    print(thermal_bounds_check(25.0, 22.9, 48.4))
+    # Applied load resultant parity & mesh-series invariance.
+    print(load_parity_check(4860.0, [4855.0, 4858.0, 4861.0]))
+    print(load_parity_check(4860.0, 3711.0))
+    # CAD-to-mesh revision & mass parity.
+    print(model_parity_check(6.395, 6.403))
+    print(model_parity_check(6.395, 5.984))
 
     # Assertions.
     assert check_density("mm-t-s", 7850.0).startswith("WARNING")
@@ -330,6 +517,12 @@ def _selftest() -> None:
     assert equilibrium_check((100.0, 0.0, 0.0), (0.0, 0.0, 0.0)).startswith("FAIL")
     assert table_range_check(4.0, 300.0, 4.1, 295.0).startswith("OK")
     assert table_range_check(20.0, 300.0, 4.1, 295.0).startswith("FAIL")
+    assert thermal_bounds_check(25.0, 25.0, 48.4).startswith("OK")
+    assert thermal_bounds_check(25.0, 22.9, 48.4).startswith("FAIL")
+    assert load_parity_check(4860.0, [4855.0, 4858.0, 4861.0]).startswith("OK")
+    assert load_parity_check(4860.0, 3711.0).startswith("FAIL")
+    assert model_parity_check(6.395, 6.403).startswith("OK")
+    assert model_parity_check(6.395, 5.984).startswith("FAIL")
     print("\nOK: self-test passed.")
 
 

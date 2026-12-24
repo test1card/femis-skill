@@ -30,6 +30,8 @@ Top systemic mistake: trusting a response analysis whose underlying modal basis 
 
 **Common mistakes:** judging convergence by frequency-range alone while effective mass is still < 80 %; forgetting rotational effective mass; omitting residual vectors and then reporting truncated (non-conservative) stresses; mass-normalization confusion between codes.
 
+**Defeaturing tip masses & local membrane modes `[AUTHOR-VERIFIED]`:** checking only total `1g` mass is not enough for modal defeaturing — deleting small end/tip hardware (`<2 %` of total mass) at a cantilever free end can shift `f₁` upward by `+20–30 %` and under-predict static/g-load deflection; preserve non-structural tip inertia with point masses (`MASS21`/`CONM2` coupled via `RBE3`). Conversely, leaving thin un-tensioned foils, cables, or harnesses in an un-prestressed modal mesh produces spurious low-frequency local modes (e.g. a few Hz with `<0.1 %` effective mass) — identify and separate them using per-mode effective mass fraction (`m_eff,i / M_tot`) rather than treating mode 1 blindly as the governing structural frequency.
+
 ---
 
 ## 2. Prestressed, stress-stiffened, and spin-softened modal

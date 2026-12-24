@@ -19,9 +19,9 @@
     { "file": "scripts/rainflow.py", "summary": "ASTM E1049 rainflow cycle counting for fatigue post-processing." },
     { "file": "scripts/run_skill_evals.py", "summary": "Validate cases and score neutral structured decisions and named quantities with units." },
     { "file": "scripts/live_eval.py", "summary": "Optional paired text comparison over evals/prompts.json with raw responses, token usage and timing." },
-    { "file": "scripts/units_check.py", "summary": "Consistent-units, 1g mass, 3D force-equilibrium, and property-table range sanity checks for FE models." },
+    { "file": "scripts/units_check.py", "summary": "Consistent-units, 1g mass, 3D force-equilibrium, property-table range, steady thermal bounds, applied-load parity, and CAD-to-mesh revision parity checks for FE models." },
     { "file": "scripts/yplus.py", "summary": "y+ first-cell-height estimator for wall-bounded CFD meshing." }
   ],
-  "evals": { "file": "evals/prompts.json", "cases": 31, "runner": "scripts/run_skill_evals.py" },
-  "tests": { "file": "tests/test_scripts.py", "checks": 86 }
+  "evals": { "file": "evals/prompts.json", "cases": 40, "runner": "scripts/run_skill_evals.py" },
+  "tests": { "file": "tests/test_scripts.py", "checks": 89 }
 }

@@ -74,7 +74,11 @@ below, which is counter-intuitive.
 - **Radiation** — see §4. The nonlinear, error-prone BC.
 - **Applied flux / sources** — solar, internal dissipation, heater power. Distinguish
   **absorbed solar (α·G)** from re-emitted IR, and include lead/wiring `I²R` Joule heat
-  entering the controlled body when power feeds cross thermal links.
+  entering the controlled body when power feeds cross thermal links. For discrete sources
+  (heaters, power resistors, chip dies, busbar taps), verify the **count and spatial location
+  of physically energized pads/zones** against the governing load specification — never assume
+  symmetric activation (modeling all symmetric heater/chip zones active when half are
+  unpowered spares hides asymmetric gradients and peak temperatures). `[AUTHOR-VERIFIED]`
 
 ---
 
@@ -108,11 +112,14 @@ solution** and converges slowly. Get the bookkeeping right first, then help conv
   accurate but slower and noisy (error ∝ 1/√N rays). Thermal Desktop / RadCAD writes
   exchange factors (RADKs) consumed by SINDA.
 - **Progressive radiosity** — faster, deterministic, gray-diffuse; good first pass.
-- **Hemicube / analytic** (Ansys Mechanical / MAPDL) — vary hemicube/ray resolution
-  (`HEMIOPT`/rays) **separately from iterative tolerances** until raw unsmoothed balance is
-  `<0.5%` and the QoI stabilizes `[AUTHOR-VERIFIED]`. In polished, low-emissivity cavities
-  (`ε ≲ 0.05–0.1`), gray-diffuse radiosity can under-predict specular light-pipe shunting
-  between hot and cold openings — flag specular risk or verify with ray tracing.
+- **Hemicube / analytic / discrete rasterization** (Ansys Mechanical / MAPDL / CalculiX) —
+  vary hemicube/ray resolution (`HEMIOPT`/rays) **separately from iterative tolerances** until
+  raw unsmoothed balance is `<0.5%` and the QoI stabilizes `[AUTHOR-VERIFIED]`. On discrete
+  rasterized view-factor files (e.g. CalculiX `calcview.f` `.vwf`), inspect the raw matrix on
+  disk for negative entries (`F_ij < 0`), thin-wall ray bleed, and low raw `row_sum` before
+  enclosure closure `[AUTHOR-VERIFIED]`. In polished, low-emissivity cavities (`ε ≲ 0.05–0.1`),
+  gray-diffuse radiosity can under-predict specular light-pipe shunting between hot and cold
+  openings — flag specular risk or verify with ray tracing.
 
 **Convergence aids (in priority order):**
 1. **Ramp loads** and use small increments / substeps (radiation is nonlinear — default
@@ -128,6 +135,13 @@ solution** and converges slowly. Get the bookkeeping right first, then help conv
 - **Recompute exchange factors (RADKs / view factors) when geometry articulates or when
   optical properties (α, ε) are temperature-dependent** — they are *not* automatically
   refreshed inside a thermal solve.
+- **Diagnostic radiation-isolation trap & maximum-principle gate:** when isolating radiation
+  from conduction in a diagnostic run, do **not** set conductivity `k → 10⁻⁹` while leaving
+  `ε > 0` on a decoupled part — small view-factor/radiosity residuals can drive the isolated
+  body **below the coldest boundary sink** (`T_min < T_sink`), violating the steady-state
+  elliptic maximum principle even when global energy balance looks small. Physically remove
+  the part from the enclosure or set `ε = 0`, and check steady thermal bounds with
+  `scripts/units_check.py:thermal_bounds_check` (`T_min ≥ T_sink − tol`). `[AUTHOR-VERIFIED]`
 
 ---
 
@@ -157,6 +171,13 @@ solution** and converges slowly. Get the bookkeeping right first, then help conv
   steeply further** as contact spots and material conductivity shrink.
 - **Drivers:** contact pressure (↑ pressure → ↑ conductance), surface roughness
   (↓ roughness → ↑ conductance), interface temperature, and interstitial/filler material.
+- **Contact-area parity (defeaturing vs pressure scaling):** when small bolt holes are
+  defeatured at fixed `h_c`, scaling `h_c,eff = h_c · (A_CAD / A_mesh)` preserves total
+  conductance `G = h_c · A_CAD` (`thermal-contact-resistance.md` §1). By contrast, **never**
+  compute contact pressure `P = F / A_eff` using a hand-reduced narrow band `A_eff` to claim
+  higher `h_c(P)` while leaving a full-face gasket or pad in CAD/hardware — real pressure
+  (and thus `h_c(P)`) drops by `2–3×` unless the modeled hardware bearing area matches `A_eff`
+  1:1. `[AUTHOR-VERIFIED]`
 - **Uncertainty is large and a primary risk.** Predictions are typically **±25% for
   isotropically rough surfaces, ±50% for strongly anisotropic** ones; pressed contacts show
   inherent non-repeatability from work-hardening, plastic deformation, and non-uniform
@@ -172,7 +193,11 @@ For any thermal solve, **in − out − stored ≈ 0** must close to **< ~1%**. 
 Σ outputs (radiated + convected + conducted away). Transient: net flux = rate of change of
 stored energy. **Verify closure before trusting any temperature or downstream stress
 result** — a large imbalance flags a missing sink/source, a bad BC, or unconverged
-radiation.
+radiation. To extract heat flow through a specific 3D component or strut, integrate the
+3D nodal/element flux across an internal cut section (`∫ q·n dA`, verifying cut coverage
+`A_cut ≈ A_CAD`) or read one-sided nodal reaction heat (`FSUM` on one side of the cut),
+rather than approximating 3D conduction with a 1D `k·(A/L)·(T_max − T_min)` formula.
+`[AUTHOR-VERIFIED]`
 
 ---
 

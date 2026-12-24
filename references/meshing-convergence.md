@@ -90,13 +90,25 @@ diverge. Citations are keyed to the SOURCES list at the end.
 #### Shell vs solid — the modern caveat (important, often-missed)
 The classic advice "only use solid on thin walls if you can fit ≥3 elements through
 thickness, else use shell" is **based on first-order elements**, which are rarely the
-default today. With **2nd-order solids, a *single* element through the thickness is as
-accurate as a shell**; even solids somewhat larger than the wall thickness give good results,
-with accuracy only declining beyond ~3× thickness. The dominant accuracy driver for thin-walled
-parts is then **resolving tightly curved geometry (use curvature-based sizing)**, not
-through-thickness element count. Conversely, **shells can dangerously *underestimate* stress
-at certain features** (e.g. where local 3D effects dominate) — so don't treat shell as
-automatically conservative. [S12]
+default today. With **2nd-order solids, a *single* element through the thickness** can be
+accurate for mild linear bending of smooth plates; even solids somewhat larger than the wall
+thickness give reasonable results, with accuracy declining beyond ~3× thickness. The dominant
+accuracy driver for smooth thin-walled parts is then **resolving tightly curved geometry (use
+curvature-based sizing)**, not through-thickness element count. Conversely, **shells can
+dangerously *underestimate* stress at certain features** (e.g. where local 3D effects
+dominate) — so don't treat shell as automatically conservative. [S12]
+
+**Hard exception — buckling, pressure vessels, and contact bearing:** for thin-walled 3D
+solids under **external-pressure or shell buckling, steep bending/thermal gradients, or
+contact bearing**, do **not** rely on a single layer of `TET10` elements across the wall:
+enforce **≥2 curved-midside quadratic elements through the thickness** and confirm
+convergence. Watch two coupled traps: (a) **straight-sided `TET10` (`SecondOrderLinear=1`
+or linear STL export)** on curved shells where the chord sagitta `δ ≈ h²/(8R)` is
+comparable to wall thickness `t` can distort buckling loads and shift circumferential
+harmonics — always project mid-side nodes onto the true CAD surface; (b) **splitting a
+thin wall through thickness without reducing tangential size** spawns severe pancake
+slivers (`AR > 100–500`, corner angles `> 175°`) — balance in-plane sizing with `t` or
+switch to quadratic shells (`SHELL281`/`S8R`). `[AUTHOR-VERIFIED]`
 
 ### 1.4 Shell offsets (the classic silent error)
 A shell mesh sits on the **mid-surface** by default. If you mesh on a CAD face that is the
@@ -216,6 +228,12 @@ Jacobian = inverted element = fatal. [S4][S10][S11]
 Practical guidance:
 - **One or two bad elements in a low-stress, far-field region rarely matter; bad elements in
   the QoI region always matter.** Fix quality where the answer lives. [S11]
+- **Cross-solver shape-warning blindness:** solvers enforce very different pre-solve quality
+  checks — one solver (e.g. CalculiX) may run silently with exit code 0 on a mesh that triggers
+  `>10%` severe aspect-ratio / corner-angle warnings (`AR > 50–500`, angles `> 175°`) in
+  another solver (e.g. MAPDL `SHPP`). Always report **both** the global warning fraction
+  (`AR > 20`, max corner angle) **and per-body localization** confirming whether distorted
+  elements fall inside the QoI / load-transfer region rather than far-field fillets. `[AUTHOR-VERIFIED]`
 - **High aspect ratio is acceptable only when the long axis aligns with low gradients**
   (boundary layers, thin-wall sweeps). High AR across a steep gradient is an error. [S4][S11]
 - A low-quality mesh in CFD/nonlinear FEA "is very likely to diverge"; SimScale publishes
@@ -266,6 +284,14 @@ Practical guidance:
 - **Set a defeaturing/min-feature size** and a **curvature-based sizing** so curved walls get
   enough facets (target ≥ ~12 elements around a full hole/fillet circle; thin-wall curvature
   resolution often matters more than through-thickness count). [S12]
+- **Split load/seal boundaries in B-Rep CAD before meshing:** cut flange seal lines, support
+  pads, and partial-pressure annuli as explicit CAD faces so every mesh in a refinement
+  series applies the exact same load area. **Never** filter loaded faces by "excluding faces
+  touching fixed SPC nodes" — the excluded strip shrinks with mesh size `h`, causing the
+  applied resultant to drift across grids (`scripts/units_check.py:load_parity_check`).
+  For dynamic/modal models, replace removed small tip/end masses with point masses
+  (`MASS21`/`CONM2` via `RBE3`) rather than deleting them (`dynamics-nvh-acoustics.md`).
+  `[AUTHOR-VERIFIED]`
 
 ### 4.3 Refinement & boundary layers at concentrations
 - **Bias/inflate mesh toward stress concentrations, contact zones, fillets, holes, and
@@ -356,7 +382,13 @@ running** — never downgrade `p_formal` post-hoc (e.g. `2 → 1`) just to turn 
 an entire coupled multiphysics model. When grids disagree with `p_formal`, corroborate across
 consecutive triplets on 4 grids (`--grid4`), and on a **fixed mesh** separately tighten iterative
 residuals, angular/ray resolution, and outer-coupling tolerances to verify whether small variations
-are discretization error or solver/coupling noise. A sign change across 3 grids (`R ≤ 0`) can
+are discretization error or solver/coupling noise. Verify every grid in the series comes from the
+**identical CAD revision, defeaturing state, and applied load resultant** (`model_parity_check`,
+`load_parity_check` — mixing meshes from two CAD revisions invalidates GCI). When `|f₂ − f₁|`
+sits at the solver/radiation noise floor and produces `R ≤ 0`, tighten solver tolerances `10–100×`
+on the same grids first; if `gci.py` still returns `REJECT`/`MARGINAL`, keep an absolute-accuracy
+claim strictly **DIAGNOSTIC** (never override `REJECT` to `QUALIFIED` based on small
+`grid_span_abs`). `[AUTHOR-VERIFIED]` A sign change across 3 grids (`R ≤ 0`) can
 occur even from the difference of two smooth monotone QoIs (e.g. `T_max − T_min`) and does not
 by itself prove the exact limit was bracketed. Also use `expm1(p · ln(r))` in place of `r^p − 1`
 to avoid catastrophic cancellation as `r → 1`. [S17][S18]
