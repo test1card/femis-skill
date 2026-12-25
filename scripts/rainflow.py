@@ -122,13 +122,24 @@ def miner_damage(cycles: Iterable[Cycle],
     Provide EITHER a callable `sn_curve(range) -> N_allowable`, OR Basquin
     coefficients A and m (then N = A * range^-m is used). D >= 1 predicts failure.
     """
+    import math as _math
     if sn_curve is None:
         if A is None or m is None:
             raise ValueError("provide sn_curve, or both A and m")
+        if not (_math.isfinite(A) and _math.isfinite(m) and A > 0 and m > 0):
+            raise ValueError("A and m must be finite and positive")
         sn_curve = lambda s: basquin_life(s, A=A, m=m)
     D = 0.0
     for c in cycles:
+        if not _math.isfinite(c.count) or c.count < 0:
+            raise ValueError(f"cycle count must be finite and non-negative, got {c.count!r}")
+        if not _math.isfinite(c.range) or c.range < 0:
+            raise ValueError(f"cycle range must be finite and non-negative, got {c.range!r}")
+        if c.count == 0:
+            continue
         N = sn_curve(c.range)
+        if _math.isnan(N):
+            raise ValueError("sn_curve returned NaN")
         if N <= 0:
             return float("inf")  # range exceeds static capacity -> immediate failure
         D += c.count / N

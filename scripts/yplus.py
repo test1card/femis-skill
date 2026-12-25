@@ -59,6 +59,8 @@ def estimate_first_cell(yplus_target: float, U: float, L: float,
     >>> round(r.first_node_distance * 1e6, 1)   # microns
     7.8
     """
+    if not all(math.isfinite(v) for v in (yplus_target, U, L, rho, mu)):
+        raise ValueError("all inputs must be finite and positive")
     if min(yplus_target, U, L, rho, mu) <= 0:
         raise ValueError("all inputs must be positive")
     Re_L = rho * U * L / mu

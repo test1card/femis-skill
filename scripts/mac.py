@@ -43,6 +43,7 @@ self-test. See references/dynamics-nvh-acoustics.md.
 """
 from __future__ import annotations
 
+import math
 from typing import List, Optional, Sequence, Tuple
 
 Number = complex  # real floats are a subset; functions accept float or complex
@@ -51,6 +52,25 @@ Number = complex  # real floats are a subset; functions accept float or complex
 def _as_real(z) -> float:
     """Real part of a value that is mathematically real (e.g. phi^H phi)."""
     return z.real if isinstance(z, complex) else float(z)
+
+
+def _scale_vector(v: Sequence[Number]) -> Tuple[List[Number], float]:
+    """Validate finite components and normalize by max |v_i| to avoid underflow/overflow."""
+    mags = []
+    for x in v:
+        if isinstance(x, complex):
+            if not (math.isfinite(x.real) and math.isfinite(x.imag)):
+                raise ValueError("mode-shape vector contains non-finite complex value")
+            mags.append(abs(x))
+        else:
+            fx = float(x)
+            if not math.isfinite(fx):
+                raise ValueError("mode-shape vector contains non-finite value")
+            mags.append(abs(fx))
+    scale = max(mags, default=0.0)
+    if scale == 0.0:
+        return [0.0 for _ in v], 0.0
+    return [x / scale for x in v], scale
 
 
 def _inner(a: Sequence[Number], b: Sequence[Number]):
@@ -68,14 +88,22 @@ def mac(phi_i: Sequence[Number], phi_j: Sequence[Number]) -> float:
     """MAC between two (real or complex) mode-shape vectors, in [0, 1].
 
     Returns 0.0 if either vector is all zeros (degenerate, no shape to compare).
+    Normalizes both vectors before squaring so tiny/huge amplitudes (e.g. 1e-100)
+    do not underflow or overflow.
     """
-    cross = _inner(phi_i, phi_j)
-    nii = _as_real(_inner(phi_i, phi_i))
-    njj = _as_real(_inner(phi_j, phi_j))
+    if len(phi_i) != len(phi_j):
+        raise ValueError(f"vector length mismatch: {len(phi_i)} vs {len(phi_j)}")
+    ui, si = _scale_vector(phi_i)
+    uj, sj = _scale_vector(phi_j)
+    if si == 0.0 or sj == 0.0:
+        return 0.0
+    cross = _inner(ui, uj)
+    nii = _as_real(_inner(ui, ui))
+    njj = _as_real(_inner(uj, uj))
     denom = nii * njj
     if denom == 0.0:
         return 0.0
-    return (abs(cross) ** 2) / denom
+    return min(1.0, (abs(cross) ** 2) / denom)
 
 
 def mac_matrix(set_A: Sequence[Sequence[Number]],

@@ -433,7 +433,19 @@ def extract_ccx(dat_path: Path, *, include_siblings: bool = True) -> dict[str, A
 
     t_min = min((b["min"] for b in temp_blocks if b["min"] is not None), default=None)
     t_max = max((b["max"] for b in temp_blocks if b["max"] is not None), default=None)
-    total_mass = total_effective_mass["mass_x"] if total_effective_mass else None
+    total_mass: float | None = None
+    mass_kind: str | None = None
+    if total_effective_mass is not None:
+        mx = total_effective_mass["mass_x"]
+        my = total_effective_mass["mass_y"]
+        mz = total_effective_mass["mass_z"]
+        m_hi = max(mx, my, mz)
+        m_lo = min(mx, my, mz)
+        if m_hi > 0.0 and (m_hi - m_lo) / m_hi <= 0.01:
+            total_mass = mx
+            mass_kind = "total_effective_modal_mass_xyz"
+        else:
+            mass_kind = "anisotropic_effective_modal_mass"
 
     log_info = siblings.get("log", {})
     ccx_errors = log_info.get("errors", 0)
@@ -441,11 +453,15 @@ def extract_ccx(dat_path: Path, *, include_siblings: bool = True) -> dict[str, A
     sta_incs = siblings.get("sta", {}).get("converged_increments")
     if "log" in siblings:
         ccx_completed = bool(log_info["job_finished"] and ccx_errors == 0)
+        completion_evidence = "log_job_finished" if ccx_completed else "log_incomplete_or_errors"
     elif sta_incs is not None and sta_incs > 0:
         ccx_completed = True
+        completion_evidence = "sta_converged"
     else:
-        # Modal / buckling .sta files have header-only rows; rely on parsed eigen/buckle/reaction blocks
-        ccx_completed = bool(reactions or heat_flows or modes or buckling_factors or temp_blocks)
+        # Fail closed: a bare .dat without .log ("Job finished") or converged .sta
+        # cannot prove normal solver completion (guards against truncated outputs).
+        ccx_completed = False
+        completion_evidence = "unverified_missing_log_and_sta"
 
     return {
         "schema": SCHEMA_VERSION,
@@ -460,6 +476,7 @@ def extract_ccx(dat_path: Path, *, include_siblings: bool = True) -> dict[str, A
             "elements": siblings.get("inp", {}).get("elements_total"),
             "element_types": siblings.get("inp", {}).get("element_types", {}),
             "total_mass": total_mass,
+            "mass_kind": mass_kind,
             "total_effective_mass": total_effective_mass,
         },
         "diagnostics": {
@@ -468,6 +485,8 @@ def extract_ccx(dat_path: Path, *, include_siblings: bool = True) -> dict[str, A
             "shape_warnings": 0,
             "converged_increments": sta_incs,
             "run_completed": ccx_completed,
+            "completion_evidence": completion_evidence,
+            "journal_conflict": False,
         },
         "results": {
             "reactions": reactions,
@@ -687,8 +706,19 @@ def extract_mapdl(out_path: Path, *, include_siblings: bool = True) -> dict[str,
 
     modes_sorted = [modes_by_num[k] for k in sorted(modes_by_num)]
     total_mass = mass_records[-1]["value"] if mass_records else None
-    err_count = errors_reported if errors_reported is not None else siblings.get("err", {}).get("errors", 0)
-    warn_count = warnings_reported if warnings_reported is not None else siblings.get("err", {}).get("warnings", 0)
+    err_file_errors = siblings["err"]["errors"] if "err" in siblings else None
+    err_candidates = [v for v in (errors_reported, err_file_errors) if v is not None]
+    err_count = max(err_candidates) if err_candidates else 0
+    journal_conflict = (
+        errors_reported is not None
+        and err_file_errors is not None
+        and errors_reported != err_file_errors
+    )
+    warn_candidates = [
+        v for v in (warnings_reported, siblings["err"]["warnings"] if "err" in siblings else None)
+        if v is not None
+    ]
+    warn_count = max(warn_candidates) if warn_candidates else 0
 
     return {
         "schema": SCHEMA_VERSION,
@@ -708,13 +738,18 @@ def extract_mapdl(out_path: Path, *, include_siblings: bool = True) -> dict[str,
             "dofs": dofs,
             "element_types": element_types,
             "total_mass": total_mass,
+            "mass_kind": "total_structural_mass" if total_mass is not None else None,
             "mass_records": mass_records,
         },
         "diagnostics": {
             "errors": err_count,
+            "out_errors": errors_reported,
+            "err_file_errors": err_file_errors,
+            "journal_conflict": journal_conflict,
             "warnings": warn_count,
             "shape_warnings": shape_warnings,
             "run_completed": run_completed,
+            "completion_evidence": "mapdl_run_completed" if run_completed else "missing_run_completed_banner",
         },
         "results": {
             "reactions": reactions,
@@ -741,15 +776,34 @@ def extract_solver_evidence(
     raise ValueError(f"Unsupported solver '{solver}' (expected 'auto', 'ccx', or 'mapdl')")
 
 
+def _select_final_records(
+    records: list[dict[str, Any]],
+    *,
+    target_set: str | None = None,
+) -> list[dict[str, Any]]:
+    if not records:
+        return []
+    if "step" in records[-1]:
+        final_key = (records[-1]["step"], records[-1].get("increment"))
+        scoped = [r for r in records if (r.get("step"), r.get("increment")) == final_key]
+    else:
+        scoped = [records[-1]] if target_set is None else records
+    if target_set is not None:
+        return [r for r in scoped if r.get("set") == target_set]
+    return scoped
+
+
 def audit_evidence(
     evidence: dict[str, Any],
     *,
     expected_load: float | None = None,
     load_component: str = "mag",
+    load_set: str | None = None,
     tol_load: float = 0.01,
     cad_mass: float | None = None,
     tol_mass: float = 0.02,
     expected_heat: float | None = None,
+    heat_set: str | None = None,
     tol_heat: float = 0.01,
     min_buckling_sf: float | None = None,
     min_freq_hz: float | None = None,
@@ -763,43 +817,62 @@ def audit_evidence(
     res = evidence["results"]
     model = evidence["model"]
 
-    # 1. Solver health (always checked)
-    if diag["errors"] == 0 and diag["run_completed"]:
+    # 1. Solver health (always checked; fails closed on journal conflict or unverified completion)
+    conflict = bool(diag.get("journal_conflict", False))
+    if diag["errors"] == 0 and diag["run_completed"] and not conflict:
         checks.append({
             "gate": "solver_health",
             "status": "PASS",
-            "detail": f"{evidence['solver']} completed with 0 errors ({diag['warnings']} warnings, {diag['shape_warnings']} shape warnings).",
+            "detail": (
+                f"{evidence['solver']} completed ({diag.get('completion_evidence', 'ok')}) "
+                f"with 0 errors ({diag['warnings']} warnings, {diag['shape_warnings']} shape warnings)."
+            ),
         })
     else:
         checks.append({
             "gate": "solver_health",
             "status": "FAIL",
-            "detail": f"run_completed={diag['run_completed']}, errors={diag['errors']}.",
+            "detail": (
+                f"run_completed={diag['run_completed']} ({diag.get('completion_evidence')}), "
+                f"errors={diag['errors']}, journal_conflict={conflict}."
+            ),
         })
 
-    # 2. Load resultant parity (reaction magnitude or component vs independent target)
+    # 2. Load resultant parity (sums all sets at final step/increment unless load_set is specified;
+    #    signed check on fx/fy/fz, unsigned positive-only check on mag)
     if expected_load is not None:
-        rxns = res["reactions"]
+        comp = load_component.lower()
+        if comp not in ("fx", "fy", "fz", "mag"):
+            raise ValueError(f"load_component must be one of fx, fy, fz, mag; got '{load_component}'")
+        rxns = _select_final_records(res["reactions"], target_set=load_set)
         if not rxns:
             checks.append({
                 "gate": "load_parity",
                 "status": "FAIL",
-                "detail": "No reaction force records extracted from solver output.",
+                "detail": f"No reaction force records extracted (load_set={load_set!r}).",
+            })
+        elif comp == "mag" and expected_load < 0:
+            checks.append({
+                "gate": "load_parity",
+                "status": "FAIL",
+                "detail": "Negative expected_load cannot be checked with unsigned 'mag'; pass load_component='fx'|'fy'|'fz'.",
             })
         else:
-            last = rxns[-1]
-            comp = load_component.lower()
-            comp_map = {"fx": last["fx"], "fy": last["fy"], "fz": last["fz"], "mag": last["magnitude"]}
-            if comp not in comp_map:
-                raise ValueError(f"load_component must be one of fx, fy, fz, mag; got '{load_component}'")
-            measured = abs(comp_map[comp]) if comp == "mag" else comp_map[comp]
+            fx = sum(r["fx"] for r in rxns)
+            fy = sum(r["fy"] for r in rxns)
+            fz = sum(r["fz"] for r in rxns)
+            mag = math.sqrt(fx * fx + fy * fy + fz * fz)
+            comp_map = {"fx": fx, "fy": fy, "fz": fz, "mag": mag}
+            measured = comp_map[comp]
             msg = units_check.load_parity_check(expected_load, measured, tol=tol_load)
+            sets_used = [r.get("set") for r in rxns]
+            lines_used = [r["line"] for r in rxns]
             checks.append({
                 "gate": "load_parity",
                 "status": "PASS" if msg.startswith("OK") else "FAIL",
-                "detail": f"{msg} [line {last['line']}, set={last.get('set')}]",
+                "detail": f"{msg} [lines={lines_used}, sets={sets_used}, comp={comp}]",
                 "extracted_value": measured,
-                "line": last["line"],
+                "line": lines_used[-1],
             })
 
     # 3. CAD-to-mesh mass parity
@@ -809,36 +882,42 @@ def audit_evidence(
             checks.append({
                 "gate": "model_mass_parity",
                 "status": "FAIL",
-                "detail": "No total mesh mass extracted from solver output.",
+                "detail": f"No isotropic total mesh mass extracted (mass_kind={model.get('mass_kind')}).",
             })
         else:
             msg = units_check.model_parity_check(cad_mass, mesh_mass, tol=tol_mass)
             checks.append({
                 "gate": "model_mass_parity",
                 "status": "PASS" if msg.startswith("OK") else "FAIL",
-                "detail": msg,
+                "detail": f"{msg} [mass_kind={model.get('mass_kind')}]",
                 "extracted_value": mesh_mass,
             })
 
-    # 4. Thermal heat-flow balance
+    # 4. Thermal heat-flow balance (signed conservation: Q_in + sum(Q_react) == 0 across all ports
+    #    at the final step/increment, or exact signed port reaction when heat_set is given)
     if expected_heat is not None:
-        hfs = res["heat_flows"]
+        if "step" in (res["heat_flows"][-1] if res["heat_flows"] else {}):
+            hfs = _select_final_records(res["heat_flows"], target_set=heat_set)
+        else:
+            hfs = [r for r in res["heat_flows"] if heat_set is None or r.get("set") == heat_set]
         if not hfs:
             checks.append({
                 "gate": "heat_balance",
                 "status": "FAIL",
-                "detail": "No heat-flow reaction records extracted from solver output.",
+                "detail": f"No heat-flow reaction records extracted (heat_set={heat_set!r}).",
             })
         else:
-            last_q = hfs[-1]
-            # Net boundary extraction is normally opposite sign to applied input; compare |Q_out| to |Q_in|
-            msg = units_check.load_parity_check(abs(expected_heat), abs(last_q["heat_flow"]), tol=tol_heat)
+            net_q_react = sum(r["heat_flow"] for r in hfs)
+            # Conservation check: net boundary reaction heat must equal -expected_heat (with sign!)
+            msg = units_check.load_parity_check(-expected_heat, net_q_react, tol=tol_heat)
+            sets_used = [r.get("set") for r in hfs]
+            lines_used = [r["line"] for r in hfs]
             checks.append({
                 "gate": "heat_balance",
                 "status": "PASS" if msg.startswith("OK") else "FAIL",
-                "detail": f"{msg} [line {last_q['line']}, raw Q={last_q['heat_flow']:g}]",
-                "extracted_value": last_q["heat_flow"],
-                "line": last_q["line"],
+                "detail": f"{msg} [lines={lines_used}, sets={sets_used}, net_Q_react={net_q_react:g}]",
+                "extracted_value": net_q_react,
+                "line": lines_used[-1],
             })
 
     # 5. Buckling load factor threshold
@@ -1014,10 +1093,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-siblings", action="store_true", help="Do not inspect sibling .sta/.inp/.err files.")
     parser.add_argument("--expected-load", type=float, default=None, help="Independent target load resultant.")
     parser.add_argument("--load-component", choices=["mag", "fx", "fy", "fz"], default="mag")
+    parser.add_argument("--load-set", type=str, default=None, help="Restrict load_parity to this reaction node set.")
     parser.add_argument("--tol-load", type=float, default=0.01, help="Relative tolerance for load parity (default 0.01).")
     parser.add_argument("--cad-mass", type=float, default=None, help="Idealized CAD reference mass.")
     parser.add_argument("--tol-mass", type=float, default=0.02, help="Relative tolerance for CAD/mesh mass parity (default 0.02).")
-    parser.add_argument("--expected-heat", type=float, default=None, help="Independent target net heat input.")
+    parser.add_argument("--expected-heat", type=float, default=None, help="Net applied heat input Q_in (verified signed against -sum(Q_react)).")
+    parser.add_argument("--heat-set", type=str, default=None, help="Restrict heat_balance to this boundary node set.")
     parser.add_argument("--tol-heat", type=float, default=0.01)
     parser.add_argument("--min-buckling-sf", type=float, default=None, help="Minimum required first buckling factor.")
     parser.add_argument("--min-freq-hz", type=float, default=None, help="Minimum required first modal frequency (Hz).")
@@ -1037,10 +1118,12 @@ def main(argv: list[str] | None = None) -> int:
         ev,
         expected_load=args.expected_load,
         load_component=args.load_component,
+        load_set=args.load_set,
         tol_load=args.tol_load,
         cad_mass=args.cad_mass,
         tol_mass=args.tol_mass,
         expected_heat=args.expected_heat,
+        heat_set=args.heat_set,
         tol_heat=args.tol_heat,
         min_buckling_sf=args.min_buckling_sf,
         min_freq_hz=args.min_freq_hz,

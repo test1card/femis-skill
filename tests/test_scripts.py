@@ -1235,17 +1235,121 @@ def test_extract_mapdl_buckling_and_shape_warnings(tmp_path):
 
 def test_extract_solver_cli_exit_codes_and_json_out(tmp_path):
     dat = tmp_path / "cli.dat"
+    log = tmp_path / "cli.log"
     out_json = tmp_path / "ev.json"
     dat.write_text(
         " total force (fx,fy,fz) for set N_FIX and time  0.1000000E+01\n"
         "        0.000000E+00  0.000000E+00  8.000000E+02\n",
         encoding="utf-8",
     )
-    rc_pass = extract_solver.main([str(dat), "--expected-load", "800.0", "--out", str(out_json)])
+    log.write_text(" Job finished\n", encoding="utf-8")
+    rc_pass = extract_solver.main([str(dat), "--expected-load", "800.0", "--load-component", "fz", "--out", str(out_json)])
     assert rc_pass == 0
     assert out_json.is_file()
-    rc_fail = extract_solver.main([str(dat), "--expected-load", "1200.0"])
+    rc_fail = extract_solver.main([str(dat), "--expected-load", "1200.0", "--load-component", "fz"])
     assert rc_fail == 2
+
+
+def test_extract_mapdl_err_journal_conflict_fails_closed(tmp_path):
+    out = tmp_path / "conflict.out"
+    err = tmp_path / "conflict.err"
+    out.write_text(
+        " NUMBER OF WARNING MESSAGES ENCOUNTERED=          1\n"
+        " NUMBER OF ERROR   MESSAGES ENCOUNTERED=          0\n"
+        " |                               RUN COMPLETED                                 |\n",
+        encoding="utf-8",
+    )
+    err.write_text(" *** ERROR *** fatal failure\n", encoding="utf-8")
+    ev = extract_solver.extract_solver_evidence(out)
+    assert ev["diagnostics"]["errors"] == 1
+    assert ev["diagnostics"]["journal_conflict"] is True
+    aud = extract_solver.audit_evidence(ev)
+    assert aud["overall"] == "FAIL"
+
+
+def test_extract_ccx_bare_dat_without_log_or_sta_fails_closed(tmp_path):
+    dat = tmp_path / "truncated.dat"
+    dat.write_text(
+        " total force (fx,fy,fz) for set N_FIX and time  0.1000000E+01\n"
+        "        0.000000E+00  0.000000E+00  5.000000E+02\n",
+        encoding="utf-8",
+    )
+    ev = extract_solver.extract_solver_evidence(dat)
+    assert ev["diagnostics"]["run_completed"] is False
+    assert ev["diagnostics"]["completion_evidence"] == "unverified_missing_log_and_sta"
+    assert extract_solver.audit_evidence(ev, expected_load=500.0)["overall"] == "FAIL"
+
+
+def test_extract_ccx_signed_load_parity_catches_sign_flip(tmp_path):
+    dat = tmp_path / "signed.dat"
+    log = tmp_path / "signed.log"
+    dat.write_text(
+        " total force (fx,fy,fz) for set N_FIX and time  0.1000000E+01\n"
+        "        0.000000E+00  0.000000E+00 -5.000000E+02\n",
+        encoding="utf-8",
+    )
+    log.write_text(" Job finished\n", encoding="utf-8")
+    ev = extract_solver.extract_solver_evidence(dat)
+    assert extract_solver.audit_evidence(ev, expected_load=500.0, load_component="fz")["overall"] == "FAIL"
+    assert extract_solver.audit_evidence(ev, expected_load=-500.0, load_component="fz")["overall"] == "PASS"
+    assert extract_solver.audit_evidence(ev, expected_load=-500.0, load_component="mag")["overall"] == "FAIL"
+
+
+def test_extract_ccx_heat_balance_sums_multiport_and_checks_sign(tmp_path):
+    dat = tmp_path / "thermal.dat"
+    log = tmp_path / "thermal.log"
+    dat.write_text(
+        "                        S T E P       1\n"
+        "                                INCREMENT     1\n"
+        " total heat generation for set N_PORT1 and time  0.1000000E+01\n"
+        "        9.000000E+01\n"
+        " total heat generation for set N_PORT2 and time  0.1000000E+01\n"
+        "       -1.000000E+01\n",
+        encoding="utf-8",
+    )
+    log.write_text(" Job finished\n", encoding="utf-8")
+    ev = extract_solver.extract_solver_evidence(dat)
+    # Net reaction across both ports is +80 W, which contradicts expected_heat=+10 W (needs -10 W)
+    assert extract_solver.audit_evidence(ev, expected_heat=10.0)["overall"] == "FAIL"
+    # Targeting N_PORT2 explicitly (-10 W) matches +10 W input, while wrong sign fails
+    assert extract_solver.audit_evidence(ev, expected_heat=10.0, heat_set="N_PORT2")["overall"] == "PASS"
+    assert extract_solver.audit_evidence(ev, expected_heat=-10.0, heat_set="N_PORT2")["overall"] == "FAIL"
+
+
+def test_extract_ccx_anisotropic_effective_mass_not_treated_as_total_mass(tmp_path):
+    dat = tmp_path / "aniso.dat"
+    log = tmp_path / "aniso.log"
+    dat.write_text(
+        "     T O T A L   E F F E C T I V E   M A S S\n"
+        "          0.2000000E+01   0.5000000E+01   0.5000000E+01   0.10E+00   0.10E+00   0.10E+00\n",
+        encoding="utf-8",
+    )
+    log.write_text(" Job finished\n", encoding="utf-8")
+    ev = extract_solver.extract_solver_evidence(dat)
+    assert ev["model"]["total_mass"] is None
+    assert ev["model"]["mass_kind"] == "anisotropic_effective_modal_mass"
+    assert extract_solver.audit_evidence(ev, cad_mass=5.0)["overall"] == "FAIL"
+
+
+def test_mac_tiny_and_huge_amplitudes_do_not_underflow_or_overflow():
+    assert mac.mac([1e-100], [1e-100]) == pytest.approx(1.0)
+    assert mac.mac([1e160, -2e160], [1e160, -2e160]) == pytest.approx(1.0)
+    with pytest.raises(ValueError):
+        mac.mac([float("nan"), 1.0], [1.0, 1.0])
+
+
+def test_rainflow_miner_rejects_negative_and_nonfinite_counts():
+    with pytest.raises(ValueError):
+        rainflow.miner_damage([rainflow.Cycle(100.0, 0.0, -1.0)], A=1e12, m=3.0)
+    with pytest.raises(ValueError):
+        rainflow.miner_damage([rainflow.Cycle(100.0, 0.0, float("nan"))], A=1e12, m=3.0)
+
+
+def test_yplus_rejects_nan_and_inf():
+    with pytest.raises(ValueError):
+        yplus.estimate_first_cell(float("nan"), 50.0, 1.0, 1.225, 1.81e-5)
+    with pytest.raises(ValueError):
+        yplus.estimate_first_cell(1.0, float("inf"), 1.0, 1.225, 1.81e-5)
 
 
 if __name__ == "__main__":
