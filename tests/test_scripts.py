@@ -1761,6 +1761,9 @@ def test_clearance_evidence_working_clearance_fem_v1_and_agent_assumption_block(
             cad_sha256=cad_sha,
             solver_sha256=sol_sha,
             mode="cryo_4K_70K",
+            group_a=["Shield_S1"],
+            group_b=["Vacuum_Vessel"],
+            analysis_kind="thermo_mechanical",
             dg_thermal_um=650,
             dg_mech_um=150,
             u_num_um=100,
@@ -1770,6 +1773,9 @@ def test_clearance_evidence_working_clearance_fem_v1_and_agent_assumption_block(
         )
         assert rec["schema"] == "working_clearance_fem.v1"
         assert rec["status"] == "QUALIFIED"
+        assert rec["group_a"] == ["Shield_S1"]
+        assert rec["group_b"] == ["Vacuum_Vessel"]
+        assert rec["analysis_kind"] == "thermo_mechanical"
         assert rec["triad_envelope"]["check_type"] == "working_clearance_fem"
         assert rec["triad_envelope"]["status"] == "QUALIFIED"
         clearance_evidence.validate_working_clearance_fem(rec)
@@ -1787,11 +1793,15 @@ def test_clearance_evidence_working_clearance_fem_v1_and_agent_assumption_block(
             cad_sha256=cad_sha,
             solver_sha256=sol_sha,
             mode="cryo_4K_70K",
+            group_a=["Shield_S1"],
+            group_b=["Vacuum_Vessel"],
+            analysis_kind="thermo_mechanical",
             dg_thermal_um=650,
             dg_mech_um=150,
             u_num_um=100,
             uncertainty_kind="gci_bound",
             provenance=prov,
+            revision="Rev B",
             qualified=True,
         )
         assert blocked["status"] == "DIAGNOSTIC"
@@ -1809,14 +1819,16 @@ def test_clearance_evidence_working_clearance_fem_v1_and_agent_assumption_block(
     # gci_bound with u_num_um == 0 blocks QUALIFIED; load_drift_contaminated blocks QUALIFIED.
     zero_u = clearance_evidence.build_working_clearance_fem(
         clearance_id="gap1", cad_sha256=cad_sha, solver_sha256=sol_sha,
-        mode="cryo", dg_thermal_um=100, dg_mech_um=50, u_num_um=0,
-        uncertainty_kind="gci_bound", qualified=True,
+        mode="cryo", group_a=["A"], group_b=["B"], analysis_kind="thermo_mechanical",
+        dg_thermal_um=100, dg_mech_um=50, u_num_um=0,
+        uncertainty_kind="gci_bound", revision="Rev B", qualified=True,
     )
     assert zero_u["status"] == "DIAGNOSTIC"
     drift_blk = clearance_evidence.build_working_clearance_fem(
         clearance_id="gap1", cad_sha256=cad_sha, solver_sha256=sol_sha,
-        mode="cryo", dg_thermal_um=100, dg_mech_um=50, u_num_um=10,
-        uncertainty_kind="gci_bound", qualified=True, load_drift_contaminated=True,
+        mode="cryo", group_a=["A"], group_b=["B"], analysis_kind="thermo_mechanical",
+        dg_thermal_um=100, dg_mech_um=50, u_num_um=10,
+        uncertainty_kind="gci_bound", revision="Rev B", qualified=True, load_drift_contaminated=True,
     )
     assert drift_blk["status"] == "DIAGNOSTIC"
 
@@ -1824,22 +1836,26 @@ def test_clearance_evidence_working_clearance_fem_v1_and_agent_assumption_block(
     with pytest.raises(ValueError):
         clearance_evidence.build_working_clearance_fem(
             clearance_id="gap1", cad_sha256=cad_sha, solver_sha256=sol_sha,
-            mode="cryo", dg_thermal_um=-1, dg_mech_um=0, u_num_um=10,
+            mode="cryo", group_a=["A"], group_b=["B"], analysis_kind="thermo_mechanical",
+            dg_thermal_um=-1, dg_mech_um=0, u_num_um=10,
         )
     with pytest.raises(ValueError):
         clearance_evidence.build_working_clearance_fem(
             clearance_id="gap1", cad_sha256=cad_sha, solver_sha256=sol_sha,
-            mode="cryo", dg_thermal_um=10.5, dg_mech_um=0, u_num_um=10,  # type: ignore[arg-type]
+            mode="cryo", group_a=["A"], group_b=["B"], analysis_kind="thermo_mechanical",
+            dg_thermal_um=10.5, dg_mech_um=0, u_num_um=10,  # type: ignore[arg-type]
         )
     with pytest.raises(ValueError):
         clearance_evidence.build_working_clearance_fem(
             clearance_id="gap1", cad_sha256=cad_sha, solver_sha256=sol_sha,
-            mode="cryo", dg_thermal_um=True, dg_mech_um=0, u_num_um=10,  # type: ignore[arg-type]
+            mode="cryo", group_a=["A"], group_b=["B"], analysis_kind="thermo_mechanical",
+            dg_thermal_um=True, dg_mech_um=0, u_num_um=10,  # type: ignore[arg-type]
         )
     with pytest.raises(ValueError):
         clearance_evidence.build_working_clearance_fem(
             clearance_id="gap1", cad_sha256=cad_sha, solver_sha256=sol_sha,
-            mode="cryo", dg_thermal_um=10, dg_mech_um=0, u_num_um=10,
+            mode="cryo", group_a=["A"], group_b=["B"], analysis_kind="thermo_mechanical",
+            dg_thermal_um=10, dg_mech_um=0, u_num_um=10,
             uncertainty_kind="empirical_spread",
         )
 
@@ -1853,6 +1869,9 @@ def test_clearance_evidence_working_clearance_fem_v1_and_agent_assumption_block(
     rc_ok = clearance_evidence.main([
         "--clearance-id", "shield_s1_to_vessel_radial",
         "--mode", "cryo_4K_70K",
+        "--group-a", "Shield_S1",
+        "--group-b", "Vacuum_Vessel",
+        "--analysis-kind", "thermo_mechanical",
         "--cad-file", str(cad_f),
         "--solver-file", str(sol_f),
         "--dg-thermal-um", "650",
@@ -1872,12 +1891,16 @@ def test_clearance_evidence_working_clearance_fem_v1_and_agent_assumption_block(
     rc_block = clearance_evidence.main([
         "--clearance-id", "shield_s1_to_vessel_radial",
         "--mode", "cryo_4K_70K",
+        "--group-a", "Shield_S1",
+        "--group-b", "Vacuum_Vessel",
+        "--analysis-kind", "thermo_mechanical",
         "--cad-file", str(cad_f),
         "--solver-file", str(sol_f),
         "--dg-thermal-um", "650",
         "--dg-mech-um", "150",
         "--u-num-um", "100",
         "--prov-mech", "agent_assumption",
+        "--revision", "Rev B",
         "--qualified",
         "--json",
     ])
@@ -1943,6 +1966,7 @@ def test_astra_p0_1_canonical_envelope_statuses_and_usage_error_envelopes(tmp_pa
 
     assert clearance_evidence.main([
         "--clearance-id", "c1", "--mode", "m1",
+        "--group-a", "A", "--group-b", "B", "--analysis-kind", "thermo_mechanical",
         "--cad-sha256", "bad", "--solver-sha256", sha,
         "--dg-thermal-um", "10", "--dg-mech-um", "5", "--u-num-um", "2", "--json",
     ]) == 2
@@ -2150,6 +2174,7 @@ def test_astra_p0_5_clearance_forging_and_duplicate_cli_flags(capsys):
     sol = "2" * 64
     good = clearance_evidence.build_working_clearance_fem(
         clearance_id="c1", cad_sha256=cad, solver_sha256=sol, mode="cryo",
+        group_a=["Shield_S1"], group_b=["Vacuum_Vessel"], analysis_kind="thermo_mechanical",
         dg_thermal_um=500, dg_mech_um=100, u_num_um=50, revision="Rev B", qualified=True,
     )
     clearance_evidence.validate_working_clearance_fem(good)
@@ -2164,11 +2189,14 @@ def test_astra_p0_5_clearance_forging_and_duplicate_cli_flags(capsys):
     for diag_rec in (
         clearance_evidence.build_working_clearance_fem(
             clearance_id="c1", cad_sha256=cad, solver_sha256=sol, mode="cryo",
+            group_a=["Shield_S1"], group_b=["Vacuum_Vessel"], analysis_kind="thermo_mechanical",
             dg_thermal_um=500, dg_mech_um=100, u_num_um=50, qualified=False,
         ),
         clearance_evidence.build_working_clearance_fem(
             clearance_id="c1", cad_sha256=cad, solver_sha256=sol, mode="cryo",
-            dg_thermal_um=500, dg_mech_um=100, u_num_um=50, qualified=True, load_drift_contaminated=True,
+            group_a=["Shield_S1"], group_b=["Vacuum_Vessel"], analysis_kind="thermo_mechanical",
+            dg_thermal_um=500, dg_mech_um=100, u_num_um=50, revision="Rev B", qualified=True,
+            load_drift_contaminated=True,
         ),
     ):
         forged = json.loads(json.dumps(diag_rec))
@@ -2186,10 +2214,11 @@ def test_astra_p0_5_clearance_forging_and_duplicate_cli_flags(capsys):
     # 4. Duplicate --prov-mech CLI option fails closed with USAGE_ERROR + triad_envelope.
     rc = clearance_evidence.main([
         "--clearance-id", "c1", "--mode", "cryo",
+        "--group-a", "Shield_S1", "--group-b", "Vacuum_Vessel", "--analysis-kind", "thermo_mechanical",
         "--cad-sha256", cad, "--solver-sha256", sol,
         "--dg-thermal-um", "500", "--dg-mech-um", "100", "--u-num-um", "50",
         "--prov-mech", "agent_assumption", "--prov-mech", "computed_solver",
-        "--qualified", "--json",
+        "--revision", "Rev B", "--qualified", "--json",
     ])
     payload = json.loads(capsys.readouterr().out)
     assert rc == 2 and payload["status"] == "USAGE_ERROR"
@@ -2472,6 +2501,7 @@ def test_astra_pass2_counterexamples_all_closed(tmp_path, capsys):
     cad, sol = "1" * 64, "2" * 64
     cl = clearance_evidence.build_working_clearance_fem(
         clearance_id="c1", cad_sha256=cad, solver_sha256=sol, mode="cryo",
+        group_a=["A"], group_b=["B"], analysis_kind="thermo_mechanical",
         dg_thermal_um=100, dg_mech_um=50, u_num_um=20, revision="Rev B", qualified=True,
     )
     no_rev = json.loads(json.dumps(cl))
@@ -2485,7 +2515,8 @@ def test_astra_pass2_counterexamples_all_closed(tmp_path, capsys):
         clearance_evidence.validate_working_clearance_fem(ws_skip)
 
     rc_cl_arg = clearance_evidence.main([
-        "--clearance-id", "c1", "--mode", "cryo", "--cad-sha256", cad, "--solver-sha256", sol,
+        "--clearance-id", "c1", "--mode", "cryo", "--group-a", "A", "--group-b", "B",
+        "--analysis-kind", "thermo_mechanical", "--cad-sha256", cad, "--solver-sha256", sol,
         "--dg-thermal-um", "10", "--dg-mech-um", "5", "--u-num-um", "2",
         "--uncertainty-kind", "bogus", "--json",
     ])
@@ -2588,6 +2619,9 @@ def test_astra_final_signoff_f1_f2_x1_closed(tmp_path):
         cad_sha256=cad,
         solver_sha256=sol,
         mode="cryo_4K_70K",
+        group_a=["Shield_S1"],
+        group_b=["Vacuum_Vessel"],
+        analysis_kind="thermo_mechanical",
         dg_thermal_um=650,
         dg_mech_um=150,
         u_num_um=100,
@@ -2606,6 +2640,9 @@ def test_astra_final_signoff_f1_f2_x1_closed(tmp_path):
         cad_sha256=cad,
         solver_sha256=sol,
         mode="cryo_4K_70K",
+        group_a=["Shield_S1"],
+        group_b=["Vacuum_Vessel"],
+        analysis_kind="thermo_mechanical",
         dg_thermal_um=650,
         dg_mech_um=150,
         u_num_um=100,
@@ -2625,11 +2662,13 @@ def test_astra_final_signoff_f1_f2_x1_closed(tmp_path):
     # Missing revision blocks QUALIFIED in both builder and validator; null tool_version fails validator.
     no_rev = clearance_evidence.build_working_clearance_fem(
         clearance_id="c1", cad_sha256=cad, solver_sha256=sol, mode="cryo",
+        group_a=["A"], group_b=["B"], analysis_kind="thermo_mechanical",
         dg_thermal_um=100, dg_mech_um=50, u_num_um=10, qualified=True,
     )
     assert no_rev["status"] == "DIAGNOSTIC"
     good_q = clearance_evidence.build_working_clearance_fem(
         clearance_id="c1", cad_sha256=cad, solver_sha256=sol, mode="cryo",
+        group_a=["A"], group_b=["B"], analysis_kind="thermo_mechanical",
         dg_thermal_um=100, dg_mech_um=50, u_num_um=10, revision="Rev 1", qualified=True,
     )
     assert good_q["status"] == "QUALIFIED" and good_q["triad_envelope"]["open_limitations"] == []
@@ -2648,6 +2687,9 @@ def test_astra_reaudit_n8_and_n9_closed(tmp_path):
         cad_sha256=cad,
         solver_sha256=sol,
         mode="cryo_4K_70K",
+        group_a=["Shield_S1"],
+        group_b=["Vacuum_Vessel"],
+        analysis_kind="thermo_mechanical",
         dg_thermal_um=650,
         dg_mech_um=150,
         u_num_um=100,
@@ -2656,7 +2698,7 @@ def test_astra_reaudit_n8_and_n9_closed(tmp_path):
     )
     clearance_evidence.validate_working_clearance_fem(good)
     items = list(good["triad_envelope"]["checked_items"])
-    assert len(items) == 7
+    assert len(items) == 9
 
     # N8: Reject extra 8th item, duplicate item, padded revision/tool_version, null cad/rev,
     #     and conflicting top-level open_limitations / load_drift_contaminated.
@@ -2747,6 +2789,443 @@ def test_astra_reaudit_n8_and_n9_closed(tmp_path):
             uncertainty_half_width=0.1,
         )
         assert qt_bad["status"] == "DIAGNOSTIC"
+
+
+# --------------------------------------------------------------------------- #
+# Triad 1.1 (v1.5.0) — analysis_kind detector, part-pair binding, --from-solver
+# --------------------------------------------------------------------------- #
+def test_extract_solver_analysis_kind_detector_ccx_and_mapdl(tmp_path, capsys):
+    import json
+
+    # 1. CalculiX: *STATIC, *STATIC + *TEMPERATURE (via *INCLUDE), *COUPLED, *HEAT TRANSFER,
+    #    *FREQUENCY, *BUCKLE, comment stripping, and modal+thermal conflict -> unknown.
+    ccx_cases = [
+        (
+            "static_only",
+            "** *FREQUENCY (comment must be ignored)\n*STEP\n*STATIC\n*CLOAD\n1, 3, -100\n*END STEP\n",
+            " total force (fx,fy,fz) for set FIX and time 1\n  0.0 0.0 100.0\n",
+            "static",
+        ),
+        (
+            "coupled_tm",
+            "*STEP\n*COUPLED TEMPERATURE-DISPLACEMENT, STEADY STATE\n*END STEP\n",
+            " displacements (vx,vy,vz) for set S1 and time 1\n  1 1e-4 0 0\n",
+            "thermo_mechanical",
+        ),
+        (
+            "thermal_only",
+            "*STEP\n*HEAT TRANSFER, STEADY STATE\n*END STEP\n",
+            " total heat generation for set SINK and time 1\n  -10.0\n",
+            "thermal",
+        ),
+        (
+            "modal_only",
+            "*STEP\n*FREQUENCY\n6\n*END STEP\n",
+            "     E I G E N V A L U E   O U T P U T\n  1  1.0  1.0  42.5  267.0\n",
+            "modal",
+        ),
+        (
+            "buckle_only",
+            "*STEP\n*BUCKLE\n3\n*END STEP\n",
+            "     B U C K L I N G   F A C T O R   O U T P U T\n  1  4.25\n",
+            "buckling",
+        ),
+        (
+            "conflict_modal_thermal",
+            "*STEP\n*HEAT TRANSFER\n*END STEP\n*STEP\n*FREQUENCY\n4\n*END STEP\n",
+            "     E I G E N V A L U E   O U T P U T\n  1  1.0  1.0  42.5  267.0\n",
+            "unknown",
+        ),
+    ]
+    for stem, inp_txt, dat_txt, expected_kind in ccx_cases:
+        inp_p = tmp_path / f"{stem}.inp"
+        dat_p = tmp_path / f"{stem}.dat"
+        log_p = tmp_path / f"{stem}.log"
+        inp_p.write_text(inp_txt, encoding="utf-8")
+        dat_p.write_text(dat_txt, encoding="utf-8")
+        log_p.write_text(" Job finished\n", encoding="utf-8")
+        ev = extract_solver.extract_solver_evidence(dat_p, unit_system="SI-m")
+        assert ev["analysis_kind"] == expected_kind, f"{stem}: got {ev['analysis_kind']} ({ev['analysis_kinds']})"
+        ak_dir, _ = extract_solver.detect_analysis_kind(dat_p)
+        assert ak_dir == expected_kind
+
+    # *INCLUDE recursion + cycle guard for *TEMPERATURE -> thermo_mechanical
+    inc_a = tmp_path / "inc_temp.inp"
+    inc_b = tmp_path / "inc_main.inp"
+    inc_dat = tmp_path / "inc_main.dat"
+    inc_log = tmp_path / "inc_main.log"
+    inc_a.write_text("*INCLUDE, INPUT=inc_main.inp\n*TEMPERATURE\nNALL, 70.0\n", encoding="utf-8")
+    inc_b.write_text("*STEP\n*STATIC\n*INCLUDE, INPUT=inc_temp.inp\n*END STEP\n", encoding="utf-8")
+    inc_dat.write_text(" displacements (vx,vy,vz) for set A and time 1\n  1 1e-4 0 0\n", encoding="utf-8")
+    inc_log.write_text(" Job finished\n", encoding="utf-8")
+    ev_inc = extract_solver.extract_solver_evidence(inc_dat, unit_system="SI-m")
+    assert ev_inc["analysis_kind"] == "thermo_mechanical"
+
+    # CLI --json exposes top-level analysis_kind & analysis_kinds
+    rc_cli = extract_solver.main([str(inc_dat), "--unit-system", "SI-m", "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert rc_cli == 0
+    assert payload["analysis_kind"] == "thermo_mechanical"
+    assert "thermo_mechanical" in payload["analysis_kinds"]
+
+    # 2. MAPDL: static, thermo_mechanical (ANTYPE,STATIC + TUNIF), modal, buckling, thermal,
+    #    comment '! ANTYPE,MODAL' ignored, and blank/unknown.
+    mapdl_cases = [
+        (
+            "m_static",
+            "! ANTYPE,MODAL (comment must be ignored)\nANTYPE,STATIC\n*GET RFZ FROM FSUM ITEM=ITEM FZ VALUE= 100\nRUN COMPLETED\n",
+            "static",
+        ),
+        (
+            "m_tm",
+            "ANTYPE,STATIC\nTUNIF,70\nTREF,293\nPRINT U NODAL SOLUTION\nNODE UX UY UZ\n1 1e-4 0 0\nRUN COMPLETED\n",
+            "thermo_mechanical",
+        ),
+        (
+            "m_modal",
+            "ANTYPE,MODAL\n***** INDEX OF DATA SETS ON RESULTS FILE *****\n  1   0.0000     1   1   45.0\nRUN COMPLETED\n",
+            "modal",
+        ),
+        (
+            "m_buckle",
+            "ANTYPE,STATIC\nANTYPE,BUCKLE\n*GET BF1 FROM ACTI ITEM=SET FREQ VALUE= 6.5\nRUN COMPLETED\n",
+            "buckling",
+        ),
+        (
+            "m_thermal",
+            "ANTYPE,STATIC\nD,ALL,TEMP,70\n*GET Q FROM FSUM ITEM=ITEM HEAT VALUE= -12.0\nRUN COMPLETED\n",
+            "thermal",
+        ),
+        (
+            "m_unknown",
+            "PRINTOUT HEADER ONLY\nRUN COMPLETED\n",
+            "unknown",
+        ),
+    ]
+    for stem, txt, expected_kind in mapdl_cases:
+        out_p = tmp_path / f"{stem}.out"
+        out_p.write_text(txt, encoding="utf-8")
+        ev_m = extract_solver.extract_solver_evidence(out_p, solver="mapdl", unit_system="SI-m")
+        assert ev_m["analysis_kind"] == expected_kind, f"{stem}: got {ev_m['analysis_kind']} ({ev_m['analysis_kinds']})"
+
+
+def test_clearance_evidence_triad11_part_pair_and_analysis_kind_gates(tmp_path, capsys):
+    import json
+
+    cad, sol = "a" * 64, "b" * 64
+
+    # Canonical sorting & deduplication in builder; validator enforces strict canonical order & 9 checks.
+    rec = clearance_evidence.build_working_clearance_fem(
+        clearance_id="shield_s1_to_vessel_radial",
+        cad_sha256=cad,
+        solver_sha256=sol,
+        mode="cryo_4K_70K",
+        group_a=["Shield_B", "Shield_A", "Shield_A"],
+        group_b=["Vessel_Wall"],
+        analysis_kind="thermo_mechanical",
+        dg_thermal_um=400,
+        dg_mech_um=100,
+        u_num_um=50,
+        revision="Rev B",
+        qualified=True,
+    )
+    assert rec["status"] == "QUALIFIED"
+    assert rec["group_a"] == ["Shield_A", "Shield_B"]
+    assert rec["group_b"] == ["Vessel_Wall"]
+    assert len(rec["triad_envelope"]["checked_items"]) == 9
+    assert set(rec["triad_envelope"]["checked_items"]) == set(clearance_evidence.REQUIRED_QUALIFIED_CHECKS)
+    clearance_evidence.validate_working_clearance_fem(rec)
+
+    # Part-pair rejection: empty, overlapping, wildcard, whitespace-padded (in validator), unsorted (in validator).
+    for ga, gb in (
+        ([], ["Vessel"]),
+        (["Shield"], []),
+        (["Shield_S1"], ["Shield_S1"]),
+        (["Shield*"], ["Vessel"]),
+        (["Shield?"], ["Vessel"]),
+    ):
+        with pytest.raises(ValueError):
+            clearance_evidence.build_working_clearance_fem(
+                clearance_id="c1", cad_sha256=cad, solver_sha256=sol, mode="cryo",
+                group_a=ga, group_b=gb, analysis_kind="thermo_mechanical",
+                dg_thermal_um=10, dg_mech_um=5, u_num_um=2,
+            )
+
+    unsorted_v = json.loads(json.dumps(rec))
+    unsorted_v["group_a"] = ["Shield_B", "Shield_A"]
+    with pytest.raises(ValueError):
+        clearance_evidence.validate_working_clearance_fem(unsorted_v)
+
+    padded_v = json.loads(json.dumps(rec))
+    padded_v["group_b"] = [" Vessel_Wall "]
+    with pytest.raises(ValueError):
+        clearance_evidence.validate_working_clearance_fem(padded_v)
+
+    # Inadmissible analysis_kind (modal, buckling, thermal, unknown) & static with dg_thermal_um > 0 MUST block QUALIFIED!
+    for bad_ak, dgt in (
+        ("modal", 0),
+        ("buckling", 0),
+        ("thermal", 100),
+        ("unknown", 0),
+        ("static", 1),
+    ):
+        blk = clearance_evidence.build_working_clearance_fem(
+            clearance_id="c1", cad_sha256=cad, solver_sha256=sol, mode="cryo",
+            group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+            analysis_kind=bad_ak, dg_thermal_um=dgt, dg_mech_um=50, u_num_um=20,
+            revision="Rev B", qualified=True,
+        )
+        assert blk["status"] == "DIAGNOSTIC"
+        assert "analysis_kind_valid" in blk["triad_envelope"]["skipped_checks"]
+        clearance_evidence.validate_working_clearance_fem(blk)
+
+        # Forging status="QUALIFIED" + all 9 checks MUST be rejected by validator!
+        forged = json.loads(json.dumps(blk))
+        forged["status"] = "QUALIFIED"
+        forged["triad_envelope"]["status"] = "QUALIFIED"
+        forged["triad_envelope"]["checked_items"] = list(clearance_evidence.REQUIRED_QUALIFIED_CHECKS)
+        forged["triad_envelope"]["skipped_checks"] = []
+        forged["triad_envelope"]["open_limitations"] = []
+        with pytest.raises(ValueError):
+            clearance_evidence.validate_working_clearance_fem(forged)
+
+    # Pure static with dg_thermal_um == 0 IS admissible for QUALIFIED.
+    static_ok = clearance_evidence.build_working_clearance_fem(
+        clearance_id="c1", cad_sha256=cad, solver_sha256=sol, mode="mech_1bar",
+        group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+        analysis_kind="static", dg_thermal_um=0, dg_mech_um=120, u_num_um=15,
+        revision="Rev B", qualified=True,
+    )
+    assert static_ok["status"] == "QUALIFIED"
+    clearance_evidence.validate_working_clearance_fem(static_ok)
+
+    # Anti-spoofing CLI: passing --analysis-kind alongside --from-solver MUST fail closed with USAGE_ERROR!
+    dat_p = tmp_path / "dummy.dat"
+    dat_p.write_text("S T E P 1\n", encoding="utf-8")
+    rc_spoof = clearance_evidence.main([
+        "--clearance-id", "c1", "--mode", "cryo",
+        "--group-a", "Shield_S1", "--group-b", "Vacuum_Vessel",
+        "--cad-sha256", cad, "--from-solver", str(dat_p),
+        "--nset-a", "A", "--nset-b", "B",
+        "--analysis-kind", "thermo_mechanical",
+        "--json",
+    ])
+    p_spoof = json.loads(capsys.readouterr().out)
+    assert rc_spoof == 2 and p_spoof["status"] == "USAGE_ERROR"
+
+
+def test_clearance_evidence_from_solver_ccx_mapdl_ceilings_and_gci(tmp_path, capsys):
+    import json
+    from fractions import Fraction
+
+    cad = "c" * 64
+
+    # 1. Exact conservative ceiling arithmetic (never underestimates!)
+    #    10.0001 um -> 11 um; sqrt(2) + sqrt(2) = 2.8284... -> 3 um; exact integers stay exact.
+    assert clearance_evidence._ceil_fraction(Fraction(100001, 10000)) == 11
+    assert clearance_evidence._ceil_fraction(Fraction(10, 1)) == 10
+    assert clearance_evidence._ceil_sum_of_sqrts(Fraction(2), Fraction(2)) == 3
+    assert clearance_evidence._ceil_sum_of_sqrts(Fraction(9), Fraction(16)) == 7  # 3 + 4 exact
+    assert clearance_evidence._ceil_sum_of_sqrts(Fraction(9) + Fraction(1, 10**9), Fraction(16)) == 8
+
+    # Directional closure with non-unit normal (1,1,0): u_A=(10e-6, 0, 0), u_B=(0, 0, 0) -> 10/sqrt(2) = 7.071 -> 8 um
+    c_dir = clearance_evidence._compute_closure_um(
+        [(Fraction(10, 1_000_000), Fraction(0), Fraction(0))],
+        [(Fraction(0), Fraction(0), Fraction(0))],
+        length_to_um=Fraction(1_000_000),
+        closure_mode="directional",
+        normal=(Fraction(1), Fraction(1), Fraction(0)),
+    )
+    assert c_dir == 8
+
+    # Radial XY: A has (3,4,99) um -> r_xy=5 um (z ignored!), B has (0,0.001,0) um -> r_xy=0.001 -> ceil(5.001)=6 um
+    c_rad = clearance_evidence._compute_closure_um(
+        [(Fraction(3, 1_000_000), Fraction(4, 1_000_000), Fraction(99, 1_000_000))],
+        [(Fraction(0), Fraction(1, 1_000_000_000), Fraction(0))],
+        length_to_um=Fraction(1_000_000),
+        closure_mode="radial_xy",
+    )
+    assert c_rad == 6
+
+    # 2. CalculiX thermo-mechanical .dat + .inp + .log + GCI report (PASS) + mesh_manifest -> QUALIFIED
+    tm_inp = tmp_path / "shield_tm.inp"
+    tm_dat = tmp_path / "shield_tm.dat"
+    tm_log = tmp_path / "shield_tm.log"
+    tm_inp.write_text(
+        "*STEP\n*STATIC\n*TEMPERATURE\nNALL, 70.0\n*NODE PRINT, NSET=SHIELD_OUTER\nU\n*END STEP\n",
+        encoding="utf-8",
+    )
+    tm_dat.write_text(
+        "                        S T E P       1\n"
+        "                                INCREMENT     1\n"
+        " displacements (vx,vy,vz) for set SHIELD_OUTER and time  0.1000000E+01\n"
+        "      1  3.000000E-04  4.000000E-04  0.000000E+00\n"
+        " displacements (vx,vy,vz) for set VESSEL_INNER and time  0.1000000E+01\n"
+        "      2 -1.000000E-04  1.000000E-08  0.000000E+00\n",
+        encoding="utf-8",
+    )
+    tm_log.write_text(" Job finished\n", encoding="utf-8")
+
+    # Generate real PASS GCI report (in meters, gci_fine_abs ~ 0.000125 m = 125 um -> ceil)
+    rc_gci = gci.main([
+        "1.0", "0.000600", "2.0", "0.000620", "4.0", "0.000700",
+        "--formal-order", "2.0", "--abs-tol", "0.0002", "--cad-sha256", cad, "--json",
+    ])
+    gci_json_txt = capsys.readouterr().out
+    assert rc_gci == 0
+    gci_path = tmp_path / "gci_pass.json"
+    gci_path.write_text(gci_json_txt, encoding="utf-8")
+
+    manifest_path = tmp_path / "mesh_manifest.json"
+    manifest_path.write_text(json.dumps({
+        "step_sha256": cad,
+        "dat_sha256": clearance_evidence._sha256_file(tm_dat),
+        "inp_sha256": clearance_evidence._sha256_file(tm_inp),
+    }), encoding="utf-8")
+
+    rc_tm = clearance_evidence.main([
+        "--clearance-id", "shield_s1_to_vessel_radial",
+        "--mode", "cryo_4K_70K",
+        "--group-a", "Shield_S1",
+        "--group-b", "Vacuum_Vessel",
+        "--from-solver", str(tm_dat),
+        "--nset-a", "SHIELD_OUTER",
+        "--nset-b", "VESSEL_INNER",
+        "--closure-mode", "radial_xy",
+        "--unit-system", "SI-m",
+        "--gci-report", str(gci_path),
+        "--mesh-manifest", str(manifest_path),
+        "--revision", "Rev B",
+        "--qualified",
+        "--json",
+    ])
+    out_tm = json.loads(capsys.readouterr().out)
+    assert rc_tm == 0
+    assert out_tm["status"] == "QUALIFIED"
+    assert out_tm["analysis_kind"] == "thermo_mechanical"
+    assert out_tm["dg_thermal_um"] == 601  # 500 + sqrt(100^2 + 0.01^2) -> ceil = 601 um!
+    assert out_tm["dg_mech_um"] == 0
+    assert out_tm["u_num_um"] > 0
+    assert out_tm["solver_sha256"] == clearance_evidence._sha256_file(tm_dat)
+    assert out_tm["source_nsets"] == {
+        "nset_a": "SHIELD_OUTER",
+        "nset_b": "VESSEL_INNER",
+        "method": "radial_xy",
+    }
+    clearance_evidence.validate_working_clearance_fem(out_tm)
+
+    # Without --unit-system -> capped at DIAGNOSTIC (exit 2 on --qualified)
+    rc_nounit = clearance_evidence.main([
+        "--clearance-id", "shield_s1_to_vessel_radial",
+        "--mode", "cryo_4K_70K",
+        "--group-a", "Shield_S1",
+        "--group-b", "Vacuum_Vessel",
+        "--cad-sha256", cad,
+        "--from-solver", str(tm_dat),
+        "--nset-a", "SHIELD_OUTER",
+        "--nset-b", "VESSEL_INNER",
+        "--u-num-um", "20",
+        "--revision", "Rev B",
+        "--qualified",
+        "--json",
+    ])
+    out_nounit = json.loads(capsys.readouterr().out)
+    assert rc_nounit == 2 and out_nounit["status"] == "DIAGNOSTIC"
+
+    # 3. Anti-modal-swap attack: modal beam .dat with --from-solver --qualified MUST downgrade to DIAGNOSTIC (exit 2)!
+    mod_inp = tmp_path / "beam_modal.inp"
+    mod_dat = tmp_path / "beam_modal.dat"
+    mod_log = tmp_path / "beam_modal.log"
+    mod_inp.write_text("*STEP\n*FREQUENCY\n4\n*END STEP\n", encoding="utf-8")
+    mod_dat.write_text(
+        "     E I G E N V A L U E   O U T P U T\n"
+        "  1  1.0  1.0  42.5  267.0\n",
+        encoding="utf-8",
+    )
+    mod_log.write_text(" Job finished\n", encoding="utf-8")
+    rc_mod = clearance_evidence.main([
+        "--clearance-id", "shield_s1_to_vessel_radial",
+        "--mode", "cryo_4K_70K",
+        "--group-a", "Shield_S1",
+        "--group-b", "Vacuum_Vessel",
+        "--cad-sha256", cad,
+        "--from-solver", str(mod_dat),
+        "--nset-a", "SHIELD_OUTER",
+        "--nset-b", "VESSEL_INNER",
+        "--unit-system", "SI-m",
+        "--u-num-um", "20",
+        "--revision", "Rev B",
+        "--qualified",
+        "--json",
+    ])
+    out_mod = json.loads(capsys.readouterr().out)
+    assert rc_mod == 2
+    assert out_mod["status"] == "DIAGNOSTIC"
+    assert out_mod["analysis_kind"] == "modal"
+    assert "analysis_kind_valid" in out_mod["triad_envelope"]["skipped_checks"]
+
+    # 4. MAPDL PRNSOL,U extraction (single file with CMSEL,S,... tags, mm-t-s unit system)
+    mapdl_out = tmp_path / "vessel_mech.out"
+    mapdl_out.write_text(
+        "ANTYPE,STATIC\n"
+        " LOAD STEP=1 SUBSTEP=1 TIME=1.0\n"
+        " CMSEL,S,SHIELD_OUTER\n"
+        " PRINT U NODAL SOLUTION PER NODE\n"
+        "    NODE       UX           UY           UZ\n"
+        "       1  0.25000E+00  0.00000E+00  0.00000E+00\n"
+        " MAXIMUM ABSOLUTE VALUES\n"
+        " CMSEL,S,VESSEL_INNER\n"
+        " PRINT U NODAL SOLUTION PER NODE\n"
+        "    NODE       UX           UY           UZ\n"
+        "       2 -0.05000E+00  0.00000E+00  0.00000E+00\n"
+        " MAXIMUM ABSOLUTE VALUES\n"
+        "RUN COMPLETED\n",
+        encoding="utf-8",
+    )
+    rec_mapdl = clearance_evidence.extract_clearance_from_solver(
+        clearance_id="shield_to_vessel_x",
+        mode="mech_1bar",
+        group_a=["Shield_S1"],
+        group_b=["Vacuum_Vessel"],
+        nset_a="SHIELD_OUTER",
+        nset_b="VESSEL_INNER",
+        solver_path=mapdl_out,
+        cad_sha256=cad,
+        unit_system="mm-t-s",
+        closure_mode="directional",
+        axis="x",
+        u_num_um=15,
+        revision="Rev B",
+        qualified=True,
+    )
+    assert rec_mapdl["status"] == "QUALIFIED"
+    assert rec_mapdl["analysis_kind"] == "static"
+    assert rec_mapdl["dg_thermal_um"] == 0
+    assert rec_mapdl["dg_mech_um"] == 300  # (0.25 - (-0.05)) mm = 0.30 mm = 300 um exact!
+    clearance_evidence.validate_working_clearance_fem(rec_mapdl)
+
+    # 5. Combined --thermal-solver + --mech-solver -> thermo_mechanical with both dg_thermal_um & dg_mech_um!
+    rec_both = clearance_evidence.extract_clearance_from_solver(
+        clearance_id="shield_combined",
+        mode="cryo_4K_70K",
+        group_a=["Shield_S1"],
+        group_b=["Vacuum_Vessel"],
+        nset_a="SHIELD_OUTER",
+        nset_b="VESSEL_INNER",
+        thermal_solver_path=tm_dat,
+        mech_solver_path=mapdl_out,
+        cad_sha256=cad,
+        unit_system="SI-m",
+        closure_mode="omnidirectional",
+        u_num_um=25,
+        revision="Rev B",
+        qualified=True,
+    )
+    assert rec_both["status"] == "QUALIFIED"
+    assert rec_both["analysis_kind"] == "thermo_mechanical"
+    assert rec_both["dg_thermal_um"] == 601
+    assert rec_both["dg_mech_um"] == 300_000  # 0.25 + 0.05 in SI-m = 300,000 um!
+    clearance_evidence.validate_working_clearance_fem(rec_both)
 
 
 if __name__ == "__main__":

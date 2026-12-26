@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.5.0] - 2026-12-26
+
+Triad 1.1 release — deterministic `analysis_kind` detection, canonical part-pair binding in `working_clearance_fem.v1`, and real CalculiX/MAPDL nodal displacement extraction (`--from-solver`) with exact conservative micrometer ceilings (pure Python `stdlib`, zero external/Lean dependencies, `SKILL.md` unchanged at `213` lines):
+
+- **Deterministic `analysis_kind` detector (`scripts/extract_solver.py`):**
+  - Added `detect_analysis_kind()` deriving canonical `analysis_kind` (`"static"`, `"thermal"`, `"thermo_mechanical"`, `"modal"`, `"buckling"`, `"unknown"`) and `analysis_kinds: list[str]` strictly from raw solver files (CalculiX `.dat` + sibling/explicit `.inp` including recursive `*INCLUDE` expansion and `**` comment stripping; Ansys MAPDL `.out` with `!` comment stripping) — never from user CLI overrides.
+  - Emits `"analysis_kind"` and `"analysis_kinds"` in `extract_solver_evidence()` and CLI `--json`/`--out` payloads; conflicting modal+thermal / modal+buckling / buckling+thermal files fail closed to `"unknown"`.
+- **Triad 1.1 `working_clearance_fem.v1` contract & real solver extraction (`scripts/clearance_evidence.py`):**
+  - Added required canonical top-level `"group_a"`, `"group_b"` (non-empty, sorted, deduplicated, trimmed, disjoint, wildcard-free) and `"analysis_kind"` plus optional `"source_nsets"` (`nset_a`, `nset_b`, `method`), expanding `REQUIRED_QUALIFIED_CHECKS` to **9** canonical checks (`+analysis_kind_valid`, `+part_pair_declared`).
+  - Fail-closed physics gating: blocks `QUALIFIED` (downgrades to `DIAGNOSTIC`, exit `2` on `--qualified`) if `analysis_kind` ∈ `("modal", "buckling", "thermal", "unknown")` or if `dg_thermal_um > 0` under pure `"static"` (requires `"thermo_mechanical"`).
+  - Added `extract_clearance_from_solver()` and CLI `--from-solver` (plus `--inp`, `--solver-b`, `--thermal-solver`/`--mech-solver`, `--nset-a`/`--nset-b`, `--group-a`/`--group-b`, `--closure-mode directional|radial_xy|radial_xz|radial_yz|omnidirectional`, `--axis`/`--normal`, `--unit-system`, `--gci-report`, `--mesh-manifest`) parsing raw CalculiX `.dat` (`displacements (vx,vy,vz)`) and MAPDL `.out` (`PRINT U` / `PRNSOL,U`) using exact `Fraction` + `math.isqrt` conservative micrometer ceilings (`--analysis-kind` explicitly rejected alongside `--from-solver` to prevent spoofing).
+- **Documentation & tests (`README.md`, `SKILL.md`, `skills_index.json`, `tests/test_scripts.py`):**
+  - Added **"Triad End-to-End Demo (CAD -> FEM -> Lean 4)"** overview in `README.md` linking `FEMis v1.5.0`, `MechDfX v0.6.0`, and `EngCert v4.4.0`.
+  - Expanded `tests/test_scripts.py` to `123` test functions covering `analysis_kind` detection, part-pair and modal-swap anti-spoofing gates, exact rational ceiling arithmetic, CalculiX/MAPDL `--from-solver` extraction, `--gci-report`, and `--mesh-manifest` verification.
+
 ## [1.4.0] - 2026-12-26
 
 Triad 1.0 release & multi-solver (`CalculiX` + `Ansys MAPDL` / `Mechanical MCP`) hardening pass (keeping `SKILL.md` lean at `213` lines, pure Python `stdlib`, zero external/Lean dependencies):

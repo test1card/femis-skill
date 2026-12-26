@@ -1,7 +1,7 @@
 {
   "_about": "Top-level machine-readable manifest of the femis skill — the entry point for agents/humans to discover the router, references, runnable scripts, and the eval set without reading every file. CI (the hygiene job) asserts the script file-set here and the reference count match the tree.",
   "name": "femis",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "skill": "SKILL.md",
   "summary": "Practical CAE playbook, solver field notes, and tested Python calculators for engineers working with AI coding agents across many solvers. Guides material/BC alignment, visual checkpoints, and verification checks; your CLI/API/MCP runs the solver and the engineer owns physical and release decisions.",
   "governance": {
@@ -12,8 +12,8 @@
   "references_index": "references_index.json",
   "reference_count": 31,
   "scripts": [
-    { "file": "scripts/clearance_evidence.py", "summary": "Cross-disciplinary FEM working-clearance evidence builder (`working_clearance_fem.v1`) with exact micrometer integer bounds, `triad_envelope.v1`, and fail-closed `agent_assumption` blocking." },
-    { "file": "scripts/extract_solver.py", "summary": "Artifact-first provenance-tagged extractor for CalculiX (.dat/.inp/.sta/.log) and Ansys MAPDL (.out/.err) outputs emitting `femis.quantity.v1`, per-(step,increment,time) heat balances, top-level status, and `triad_envelope.v1`." },
+    { "file": "scripts/clearance_evidence.py", "summary": "Cross-disciplinary FEM working-clearance evidence builder and raw CalculiX/MAPDL displacement extractor (`working_clearance_fem.v1`, `--from-solver`) with canonical part-pair binding (`group_a`/`group_b`), deterministic `analysis_kind` gating, exact rational micrometer ceilings, `triad_envelope.v1`, and fail-closed `agent_assumption` blocking." },
+    { "file": "scripts/extract_solver.py", "summary": "Artifact-first provenance-tagged extractor for CalculiX (.dat/.inp/.sta/.log) and Ansys MAPDL (.out/.err) outputs emitting deterministic `analysis_kind`, `femis.quantity.v1`, per-(step,increment,time) heat balances, top-level status, and `triad_envelope.v1`." },
     { "file": "scripts/gci.py", "summary": "Grid Convergence Index (GCI) — Roache / ASME V&V 20 / Celik et al. 2008, with expm1 precision, absolute band (--abs-tol), --json with `triad_envelope.v1`, fail-closed exit codes, --formal-order, and 4-grid check." },
     { "file": "scripts/hourglass_check.py", "summary": "Explicit-dynamics energy-quality gate (hourglass / energy balance / KE, finite & zero-IE guards)." },
     { "file": "scripts/mac.py", "summary": "Modal Assurance Criterion (MAC) and Coordinate MAC (COMAC) for mode-shape correlation." },
@@ -25,5 +25,5 @@
     { "file": "scripts/yplus.py", "summary": "y+ first-cell-height estimator for wall-bounded CFD meshing." }
   ],
   "evals": { "file": "evals/prompts.json", "cases": 40, "runner": "scripts/run_skill_evals.py" },
-  "tests": { "file": "tests/test_scripts.py", "checks": 120 }
+  "tests": { "file": "tests/test_scripts.py", "checks": 123 }
 }

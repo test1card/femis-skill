@@ -34,6 +34,15 @@ import units_check  # noqa: E402
 SCHEMA_VERSION = "femis.solver_evidence.v1"
 QUANTITY_SCHEMA_VERSION = "femis.quantity.v1"
 
+CANONICAL_ANALYSIS_KINDS = (
+    "static",
+    "thermal",
+    "thermo_mechanical",
+    "modal",
+    "buckling",
+    "unknown",
+)
+
 _OPTIONAL_AUDIT_GATES = (
     "load_parity",
     "model_mass_parity",
@@ -85,8 +94,29 @@ _CCX_TEMP_HDR_RE = re.compile(
     r"^\s*temperatures\s+for\s+set\s+(\S+)\s+and\s+time\s+(\S+)",
     re.IGNORECASE,
 )
+_CCX_DISP_HDR_RE = re.compile(
+    r"^\s*displacements\s*\(\s*vx\s*,\s*vy\s*,\s*vz\s*\)\s+for\s+set\s+(\S+)\s+and\s+time\s+(\S+)",
+    re.IGNORECASE,
+)
+_CCX_STRESS_HDR_RE = re.compile(
+    r"^\s*stresses\s*\(\s*elem\s*,.*?\)\s+for\s+set\s+(\S+)\s+and\s+time\s+(\S+)",
+    re.IGNORECASE,
+)
 
 # MAPDL .out patterns (capture raw token so NaN/Inf/truncated exponents trigger parse_errors!)
+_MAPDL_ANTYPE_RE = re.compile(r"\bANTYPE\s*,\s*([A-Z0-9]+)", re.IGNORECASE)
+_MAPDL_THERMAL_LOAD_RE = re.compile(
+    r"\b(?:TUNIF\s*,|BF\s*,[^!\n]*,\s*TEMP\b|BFE\s*,[^!\n]*,\s*TEMP\b|LDREAD\s*,\s*TEMP\b|TREF\s*,)",
+    re.IGNORECASE,
+)
+_MAPDL_THERMAL_BC_RE = re.compile(
+    r"\b(?:D\s*,[^!\n]*,\s*TEMP\b|SF\s*,[^!\n]*,\s*(?:CONV|HFLUX|RDSF)\b|PRNSOL\s*,\s*TEMP\b|PRINT\s+TEMP\s+NODAL\s+SOLUTION)",
+    re.IGNORECASE,
+)
+_MAPDL_DISP_OUT_RE = re.compile(
+    r"(?:PRINT\s+U\s+NODAL\s+SOLUTION|\bPRNSOL\s*,\s*U\b)",
+    re.IGNORECASE,
+)
 _MAPDL_MASS_RE = re.compile(r"^\s*TOTAL\s+MASS\s*=\s*(\S+)", re.IGNORECASE)
 _MAPDL_WARN_RE = re.compile(r"NUMBER\s+OF\s+WARNING\s+MESSAGES\s+ENCOUNTERED\s*=\s*(\d+)", re.IGNORECASE)
 _MAPDL_ERR_RE = re.compile(r"NUMBER\s+OF\s+ERROR\s+MESSAGES\s+ENCOUNTERED\s*=\s*(\d+)", re.IGNORECASE)
@@ -425,6 +455,116 @@ def _parse_ccx_log(log_path: Path) -> dict[str, Any]:
     }
 
 
+def _resolve_primary_analysis_kind(kinds: list[str]) -> str:
+    """Resolve an ordered list of detected analysis kinds to one canonical Triad 1.1 §2.1 kind."""
+    dedup: list[str] = []
+    for k in kinds:
+        if k in CANONICAL_ANALYSIS_KINDS and k != "unknown" and k not in dedup:
+            dedup.append(k)
+    if not dedup:
+        return "unknown"
+    if len(dedup) == 1:
+        return dedup[0]
+    kset = set(dedup)
+    if kset == {"static", "thermo_mechanical"}:
+        return "thermo_mechanical"
+    if kset == {"static", "buckling"}:
+        return "buckling"
+    if kset == {"static", "modal"}:
+        return "modal"
+    # Conflicting multi-physics/mixed steps (e.g. modal+thermal, buckling+thermal, modal+buckling) fail closed.
+    return "unknown"
+
+
+def _iter_ccx_inp_lines(inp_path: Path, _seen: set[Path] | None = None):
+    """Stream CalculiX .inp lines expanding *INCLUDE safely (ignoring ** comments)."""
+    resolved = inp_path.resolve()
+    if _seen is None:
+        _seen = set()
+    if resolved in _seen or len(_seen) > 32:
+        return
+    _seen.add(resolved)
+    try:
+        with resolved.open("r", encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                s = raw.strip()
+                if not s or s.startswith("**"):
+                    continue
+                if s.upper().startswith("*INCLUDE"):
+                    m = re.search(r"INPUT\s*=\s*([^,\s]+)", s, re.IGNORECASE)
+                    if m:
+                        inc_name = m.group(1).strip().strip('"').strip("'")
+                        inc_path = (resolved.parent / inc_name).resolve()
+                        if inc_path.is_file():
+                            yield from _iter_ccx_inp_lines(inc_path, _seen)
+                    continue
+                yield s
+    finally:
+        _seen.discard(resolved)
+
+
+def _detect_ccx_inp_analysis_kinds(inp_path: Path) -> list[str]:
+    """Deterministically detect canonical analysis kinds from raw CalculiX .inp step cards."""
+    if not inp_path.is_file():
+        return []
+    steps: list[dict[str, Any]] = []
+    in_step = False
+    cur_step: dict[str, Any] | None = None
+    deck_has_temperature = False
+
+    for s in _iter_ccx_inp_lines(inp_path):
+        if not s.startswith("*"):
+            continue
+        kw = s.upper().split(",", 1)[0].strip()
+        if kw == "*STEP":
+            in_step = True
+            cur_step = {"kind": None, "has_temperature": False}
+            steps.append(cur_step)
+        elif kw == "*END STEP":
+            in_step = False
+            cur_step = None
+        elif kw in ("*COUPLED TEMPERATURE-DISPLACEMENT", "*UNCOUPLED TEMPERATURE-DISPLACEMENT"):
+            if cur_step is not None:
+                cur_step["kind"] = "thermo_mechanical"
+            else:
+                steps.append({"kind": "thermo_mechanical", "has_temperature": True})
+        elif kw == "*FREQUENCY":
+            if cur_step is not None:
+                cur_step["kind"] = "modal"
+            else:
+                steps.append({"kind": "modal", "has_temperature": False})
+        elif kw == "*BUCKLE":
+            if cur_step is not None:
+                cur_step["kind"] = "buckling"
+            else:
+                steps.append({"kind": "buckling", "has_temperature": False})
+        elif kw == "*HEAT TRANSFER":
+            if cur_step is not None:
+                cur_step["kind"] = "thermal"
+            else:
+                steps.append({"kind": "thermal", "has_temperature": False})
+        elif kw == "*STATIC":
+            if cur_step is not None:
+                cur_step["kind"] = "static"
+            else:
+                steps.append({"kind": "static", "has_temperature": False})
+        elif kw == "*TEMPERATURE":
+            deck_has_temperature = True
+            if in_step and cur_step is not None:
+                cur_step["has_temperature"] = True
+
+    kinds: list[str] = []
+    for st in steps:
+        k = st["kind"]
+        if k is None:
+            continue
+        if k == "static" and (st["has_temperature"] or deck_has_temperature):
+            k = "thermo_mechanical"
+        if k not in kinds:
+            kinds.append(k)
+    return kinds
+
+
 def _parse_ccx_inp_summary(inp_path: Path) -> dict[str, Any]:
     node_count = 0
     element_counts: dict[str, int] = {}
@@ -502,7 +642,12 @@ def _parse_ccx_inp_summary(inp_path: Path) -> dict[str, Any]:
     }
 
 
-def extract_ccx(dat_path: Path, *, include_siblings: bool = True) -> dict[str, Any]:
+def extract_ccx(
+    dat_path: Path,
+    *,
+    include_siblings: bool = True,
+    inp_path: Path | None = None,
+) -> dict[str, Any]:
     dat_path = Path(dat_path)
     if not dat_path.is_file():
         raise FileNotFoundError(f"CalculiX output file not found: {dat_path}")
@@ -517,6 +662,10 @@ def extract_ccx(dat_path: Path, *, include_siblings: bool = True) -> dict[str, A
     buckling_factors: list[dict[str, Any]] = []
     total_effective_mass: dict[str, Any] | None = None
     temp_blocks: list[dict[str, Any]] = []
+    has_disp_output = False
+    has_stress_output = False
+    has_eigen_banner = False
+    has_buckle_banner = False
 
     pending: dict[str, Any] | None = None
     section: str | None = None
@@ -621,13 +770,29 @@ def extract_ccx(dat_path: Path, *, include_siblings: bool = True) -> dict[str, A
                     section = "TEMPS"
                 continue
 
+            if _CCX_DISP_HDR_RE.match(raw):
+                _abandon_pending(f"Incomplete pending record before displacement header at line {lineno}.")
+                has_disp_output = True
+                section = None
+                cur_temp_block = None
+                continue
+
+            if _CCX_STRESS_HDR_RE.match(raw):
+                _abandon_pending(f"Incomplete pending record before stress header at line {lineno}.")
+                has_stress_output = True
+                section = None
+                cur_temp_block = None
+                continue
+
             if "E I G E N V A L U E   O U T P U T" in raw:
                 _abandon_pending(f"Incomplete pending record before EIGENVALUE header at line {lineno}.")
+                has_eigen_banner = True
                 section = "EIGEN"
                 cur_temp_block = None
                 continue
             if "B U C K L I N G   F A C T O R   O U T P U T" in raw:
                 _abandon_pending(f"Incomplete pending record before BUCKLING header at line {lineno}.")
+                has_buckle_banner = True
                 section = "BUCKLE"
                 cur_temp_block = None
                 continue
@@ -762,6 +927,12 @@ def extract_ccx(dat_path: Path, *, include_siblings: bool = True) -> dict[str, A
     _abandon_pending("Incomplete pending record at end of CalculiX .dat file.")
 
     siblings: dict[str, Any] = {}
+    resolved_inp: Path | None = None
+    if inp_path is not None:
+        resolved_inp = Path(inp_path)
+        if not resolved_inp.is_file():
+            raise FileNotFoundError(f"CalculiX input deck not found: {resolved_inp}")
+        siblings["inp"] = _parse_ccx_inp_summary(resolved_inp)
     if include_siblings:
         sta_path = dat_path.with_suffix(".sta")
         if sta_path.is_file():
@@ -769,9 +940,41 @@ def extract_ccx(dat_path: Path, *, include_siblings: bool = True) -> dict[str, A
         log_path = dat_path.with_suffix(".log")
         if log_path.is_file():
             siblings["log"] = _parse_ccx_log(log_path)
-        inp_path = dat_path.with_suffix(".inp")
-        if inp_path.is_file():
-            siblings["inp"] = _parse_ccx_inp_summary(inp_path)
+        if resolved_inp is None:
+            sib_inp = dat_path.with_suffix(".inp")
+            if sib_inp.is_file():
+                resolved_inp = sib_inp
+                siblings["inp"] = _parse_ccx_inp_summary(sib_inp)
+
+    # Deterministic analysis_kind detection from raw .inp + .dat (never from CLI overrides).
+    inp_kinds = _detect_ccx_inp_analysis_kinds(resolved_inp) if resolved_inp is not None else []
+    detected_kinds: list[str] = list(inp_kinds)
+    has_struct_dat = bool(reactions or has_disp_output or has_stress_output)
+    has_therm_dat = bool(heat_flows or temp_blocks)
+    if has_eigen_banner or modes:
+        if "modal" not in detected_kinds:
+            detected_kinds.append("modal")
+    if has_buckle_banner or buckling_factors:
+        if "buckling" not in detected_kinds:
+            detected_kinds.append("buckling")
+    if not inp_kinds:
+        if has_struct_dat and has_therm_dat:
+            if "thermo_mechanical" not in detected_kinds:
+                detected_kinds.append("thermo_mechanical")
+        elif has_struct_dat:
+            if "static" not in detected_kinds:
+                detected_kinds.append("static")
+        elif has_therm_dat:
+            if "thermal" not in detected_kinds:
+                detected_kinds.append("thermal")
+    else:
+        # Guard against .dat contradicting .inp (e.g. static .inp paired with thermal-only .dat).
+        if has_struct_dat and has_therm_dat and "static" in detected_kinds and "thermo_mechanical" not in detected_kinds:
+            detected_kinds = ["thermo_mechanical" if k == "static" else k for k in detected_kinds]
+        elif has_therm_dat and not has_struct_dat and "thermal" not in detected_kinds and "thermo_mechanical" not in detected_kinds:
+            detected_kinds.append("thermal")
+    analysis_kind = _resolve_primary_analysis_kind(detected_kinds)
+    analysis_kinds = list(dict.fromkeys(detected_kinds))
 
     t_min = min((b["min"] for b in temp_blocks if b["min"] is not None), default=None)
     t_max = max((b["max"] for b in temp_blocks if b["max"] is not None), default=None)
@@ -810,6 +1013,8 @@ def extract_ccx(dat_path: Path, *, include_siblings: bool = True) -> dict[str, A
     return {
         "schema": SCHEMA_VERSION,
         "solver": "CalculiX",
+        "analysis_kind": analysis_kind,
+        "analysis_kinds": analysis_kinds,
         "primary_artifact": {
             "path": str(dat_path),
             "sha256": dat_sha,
@@ -883,6 +1088,13 @@ def extract_mapdl(out_path: Path, *, include_siblings: bool = True) -> dict[str,
     in_part_x = False
     in_lanczos_freq = False
     seen_buckling_context = False
+    mapdl_has_static = False
+    mapdl_has_modal = False
+    mapdl_has_buckling = False
+    mapdl_has_thermal_type = False
+    mapdl_has_thermal_load = False
+    mapdl_has_thermal_bc = False
+    mapdl_has_disp_out = False
     cur_step: int | None = None
     cur_substep: int | None = None
     cur_time: float | None = None
@@ -1056,6 +1268,26 @@ def extract_mapdl(out_path: Path, *, include_siblings: bool = True) -> dict[str,
 
             if "ANTYPE,BUCKLE" in raw.upper() or "BUCKLING ANALYSIS" in raw.upper():
                 seen_buckling_context = True
+                mapdl_has_buckling = True
+
+            # Strip inline APDL comments starting with '!' before scanning command markers.
+            code_part = raw.split("!", 1)[0]
+            m_antype = _MAPDL_ANTYPE_RE.search(code_part)
+            if m_antype:
+                at_tok = m_antype.group(1).upper()
+                if at_tok in ("STATIC", "0"):
+                    mapdl_has_static = True
+                elif at_tok in ("BUCKLE", "1"):
+                    seen_buckling_context = True
+                    mapdl_has_buckling = True
+                elif at_tok in ("MODAL", "2"):
+                    mapdl_has_modal = True
+            if _MAPDL_THERMAL_LOAD_RE.search(code_part):
+                mapdl_has_thermal_load = True
+            if _MAPDL_THERMAL_BC_RE.search(code_part):
+                mapdl_has_thermal_bc = True
+            if _MAPDL_DISP_OUT_RE.search(code_part):
+                mapdl_has_disp_out = True
 
             m_bf = _MAPDL_FREQ_GET_RE.match(raw)
             if m_bf and seen_buckling_context:
@@ -1111,14 +1343,24 @@ def extract_mapdl(out_path: Path, *, include_siblings: bool = True) -> dict[str,
                 at = m_at.group(1)
                 if at not in analysis_types:
                     analysis_types.append(at)
-                if "BUCKL" in at.upper():
+                at_up = at.upper()
+                if "BUCKL" in at_up:
                     seen_buckling_context = True
+                    mapdl_has_buckling = True
+                elif "MODAL" in at_up:
+                    mapdl_has_modal = True
+                elif "THERM" in at_up:
+                    mapdl_has_thermal_type = True
+                elif "STATIC" in at_up:
+                    mapdl_has_static = True
 
             if "PARTICIPATION FACTOR CALCULATION" in raw:
+                mapdl_has_modal = True
                 in_part_x = ("X  DIRECTION" in raw)
                 in_lanczos_freq = False
                 continue
             if "*** FREQUENCIES FROM BLOCK LANCZOS ITERATION ***" in raw:
+                mapdl_has_modal = True
                 in_lanczos_freq = True
                 in_part_x = False
                 continue
@@ -1195,12 +1437,36 @@ def extract_mapdl(out_path: Path, *, include_siblings: bool = True) -> dict[str,
 
     heat_by_step, heat_time_mismatch, heat_time_diags, final_heat_idx = _analyze_heat_flows_by_step(heat_flows)
 
+    # Deterministic MAPDL analysis_kind detection from raw .out markers.
+    # Note: in MAPDL, steady-state thermal also uses ANTYPE,STATIC, so thermal BCs/heat output
+    # without structural reactions/displacements classifies as 'thermal', not structural 'static'.
+    mapdl_has_struct_out = bool(reactions or mapdl_has_disp_out)
+    mapdl_has_therm_out = bool(heat_flows or mapdl_has_thermal_bc or mapdl_has_thermal_type)
+    mapdl_kinds: list[str] = []
+    if mapdl_has_struct_out and (mapdl_has_thermal_load or mapdl_has_therm_out):
+        mapdl_kinds.append("thermo_mechanical")
+    elif mapdl_has_therm_out and not mapdl_has_struct_out:
+        mapdl_kinds.append("thermal")
+    elif mapdl_has_static and mapdl_has_thermal_load:
+        mapdl_kinds.append("thermo_mechanical")
+    elif mapdl_has_static or mapdl_has_struct_out:
+        mapdl_kinds.append("static")
+    if mapdl_has_modal or modes_sorted:
+        if "modal" not in mapdl_kinds:
+            mapdl_kinds.append("modal")
+    if mapdl_has_buckling or buckling_factors:
+        if "buckling" not in mapdl_kinds:
+            mapdl_kinds.append("buckling")
+    analysis_kind = _resolve_primary_analysis_kind(mapdl_kinds)
+
     return {
         "schema": SCHEMA_VERSION,
         "solver": "Ansys MAPDL",
         "solver_version": version,
         "title": title,
         "analysis_types": analysis_types,
+        "analysis_kind": analysis_kind,
+        "analysis_kinds": mapdl_kinds,
         "primary_artifact": {
             "path": str(out_path),
             "sha256": out_sha,
@@ -1894,6 +2160,7 @@ def extract_solver_evidence(
     *,
     solver: str = "auto",
     include_siblings: bool = True,
+    inp_path: Path | str | None = None,
     mode: str | None = None,
     revision: str | None = None,
     cad_sha256: str | None = None,
@@ -1918,7 +2185,11 @@ def extract_solver_evidence(
     p = Path(path)
     chosen = detect_solver(p) if solver == "auto" else solver.lower()
     if chosen == "ccx":
-        ev = extract_ccx(p, include_siblings=include_siblings)
+        ev = extract_ccx(
+            p,
+            include_siblings=include_siblings,
+            inp_path=Path(inp_path) if inp_path is not None else None,
+        )
     elif chosen == "mapdl":
         ev = extract_mapdl(p, include_siblings=include_siblings)
     else:
@@ -1940,6 +2211,23 @@ def extract_solver_evidence(
         temp_unit=temp_unit,
     )
     return ev
+
+
+def detect_analysis_kind(
+    path: Path | str,
+    *,
+    inp_path: Path | str | None = None,
+    solver: str = "auto",
+    include_siblings: bool = True,
+) -> tuple[str, list[str]]:
+    """Deterministically detect `(analysis_kind, analysis_kinds)` from raw solver files."""
+    ev = extract_solver_evidence(
+        path,
+        solver=solver,
+        include_siblings=include_siblings,
+        inp_path=inp_path,
+    )
+    return str(ev["analysis_kind"]), list(ev["analysis_kinds"])
 
 
 def _has_any_step_metadata(records: list[dict[str, Any]]) -> bool:
@@ -2558,6 +2846,8 @@ def main(argv: list[str] | None = None) -> int:
 
     payload = {
         "status": aud["overall"],
+        "analysis_kind": ev["analysis_kind"],
+        "analysis_kinds": ev["analysis_kinds"],
         "triad_envelope": envelope,
         "evidence": ev,
         "audit": aud,

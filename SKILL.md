@@ -8,7 +8,7 @@ description: >-
   Simcenter, CalculiX, Elmer, and Thermal Desktop.
 license: Apache-2.0
 metadata:
-  version: "1.4.0"
+  version: "1.5.0"
 ---
 
 # FEM / CAE — practical playbook (structural · thermal · CFD · multiphysics)
@@ -92,7 +92,7 @@ order open questions by QoI impact — no arbitrary question cap):
 
 Every **QUALIFIED** quantity must pass all five applicable checks for its stated purpose (otherwise keep it **DIAGNOSTIC**):
 
-1. **Check units, geometry/load parity, property ranges & physical bounds.** Extract raw solver reactions, mass, heat balance (strictly grouped by `(step, increment, time)`), modes, buckling factors, errors, `femis.quantity.v1`, and `triad_envelope.v1` directly from CalculiX `.dat` / MAPDL `.out` (`scripts/extract_solver.py`) rather than hand-transcribing numbers; cross-check 1g mass, CAD-to-mesh parity, applied load resultant, load-drift vs GCI, property-table ranges, steady thermal bounds (`scripts/units_check.py`), and exact-integer working-clearance evidence (`scripts/clearance_evidence.py`). MAPDL `/UNITS` is metadata only.
+1. **Check units, geometry/load parity, property ranges & physical bounds.** Extract raw solver reactions, mass, heat balance (strictly grouped by `(step, increment, time)`), modes, buckling factors, deterministic `analysis_kind`, errors, `femis.quantity.v1`, and `triad_envelope.v1` directly from CalculiX `.dat`/`.inp` or MAPDL `.out` (`scripts/extract_solver.py`) rather than hand-transcribing numbers; cross-check 1g mass, CAD-to-mesh parity, applied load resultant, load-drift vs GCI, property-table ranges, steady thermal bounds (`scripts/units_check.py`), and solver-derived exact-integer working-clearance evidence bound to part pairs (`scripts/clearance_evidence.py --from-solver`). MAPDL `/UNITS` is metadata only.
 2. **Close the relevant balance** — global (`ΣF_applied + ΣR ≈ 0` and `ΣM ≈ 0` about one point in one frame within ~0.1–1% of load scale or a justified absolute tolerance when net load is zero; heat/mass/CFD imbalance < ~1% unless tighter is set) plus one physically meaningful local path check (e.g. junction heat flow or thermal-resistance ΔT scale). Inspect convergence history (iterative residuals or direct algebraic/equilibrium residual). On a balance failure or unstable eigenmode, verify the solver's output definition (e.g. body-force terms in `RF`) and re-run on the unchanged model varying **one** numerical parameter at a time; compare input drift and numerical scatter against the grid delta and decision margin. **Exit code 0 alone proves neither.**
 3. **Track the same QoI at a fixed physical location** — fixed coordinate, fixed physical offset (St. Venant), fixed region, or ASME SCL across all grids — never *"N elements away"*. Exclude singular peaks (re-entrant corners, point loads/constraints, weld toes, crack tips): if refinement fails to plateau (monotonic rise alone does not prove a singularity), sample at a fixed physical offset, add the real fillet, or linearize along an SCL; after changing the QoI definition, re-extract across all grids.
 4. **State discretization uncertainty or grid sensitivity beside each reported QoI**, matching the stated purpose (units and tolerance included):
