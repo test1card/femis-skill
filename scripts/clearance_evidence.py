@@ -33,6 +33,7 @@ if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
 import extract_solver  # noqa: E402
+import gci as gci_calc  # noqa: E402
 import units_check  # noqa: E402
 
 SCHEMA_VERSION = "working_clearance_fem.v1"
@@ -743,13 +744,119 @@ def _parse_exact_decimal_fraction(tok: str) -> Fraction | None:
     return Fraction(dec)
 
 
-def _parse_ccx_displacements(dat_path: Path) -> dict[str, list[tuple[Fraction, Fraction, Fraction]]]:
-    """Parse final-snapshot nodal displacements per set from a CalculiX .dat file.
+def _parse_ccx_inp_nsets(inp_path: Path) -> dict[str, set[int]]:
+    """Extract all `*NSET` (including `GENERATE`, nested sets, and `*NODE, NSET=...`) from a CalculiX .inp tree."""
+    if not inp_path.is_file():
+        return {}
+    nsets: dict[str, set[int]] = {}
+    pending_refs: list[tuple[str, str]] = []
+    cur_mode: str | None = None
+    cur_nset: str | None = None
+    cur_generate = False
 
-    F1 hardening:
+    for s in extract_solver._iter_ccx_inp_lines(inp_path):
+        if s.startswith("*"):
+            cur_mode = None
+            cur_nset = None
+            cur_generate = False
+            parts = [p.strip() for p in s.split(",") if p.strip()]
+            kw = parts[0].upper() if parts else ""
+            params = parts[1:]
+            if kw == "*NSET":
+                name: str | None = None
+                gen = False
+                for p in params:
+                    up = p.upper()
+                    if up == "GENERATE":
+                        gen = True
+                    elif up.startswith("NSET="):
+                        name = p.split("=", 1)[1].strip().upper()
+                if name:
+                    cur_mode = "NSET"
+                    cur_nset = name
+                    cur_generate = gen
+                    nsets.setdefault(name, set())
+            elif kw == "*NODE":
+                name = None
+                for p in params:
+                    if p.upper().startswith("NSET="):
+                        name = p.split("=", 1)[1].strip().upper()
+                if name:
+                    cur_mode = "NODE"
+                    cur_nset = name
+                    nsets.setdefault(name, set())
+            continue
+
+        if cur_mode == "NODE" and cur_nset is not None:
+            first_tok = s.split(",", 1)[0].strip()
+            if first_tok.isdigit():
+                nid = int(first_tok)
+                if nid > 0:
+                    nsets[cur_nset].add(nid)
+        elif cur_mode == "NSET" and cur_nset is not None:
+            toks = [t.strip() for t in s.split(",") if t.strip()]
+            if not toks:
+                continue
+            if cur_generate:
+                if len(toks) not in (2, 3) or not all(t.isdigit() for t in toks):
+                    raise ValueError(
+                        f"Malformed *NSET, GENERATE line for {cur_nset!r} in {inp_path.name}: {s!r}"
+                    )
+                start_id = int(toks[0])
+                end_id = int(toks[1])
+                step_id = int(toks[2]) if len(toks) == 3 else 1
+                if start_id <= 0 or end_id < start_id or step_id <= 0:
+                    raise ValueError(
+                        f"Invalid *NSET, GENERATE range ({start_id}, {end_id}, {step_id}) for {cur_nset!r}"
+                    )
+                nsets[cur_nset].update(range(start_id, end_id + 1, step_id))
+            else:
+                for tok in toks:
+                    if tok.isdigit():
+                        nid = int(tok)
+                        if nid <= 0:
+                            raise ValueError(f"Non-positive node ID {nid} in *NSET {cur_nset!r}")
+                        nsets[cur_nset].add(nid)
+                    else:
+                        pending_refs.append((cur_nset, tok.upper()))
+
+    # Resolve nested NSET references iteratively to a fixed point.
+    if pending_refs:
+        changed = True
+        for _ in range(len(pending_refs) + 2):
+            if not changed:
+                break
+            changed = False
+            for dst, src in pending_refs:
+                if src in nsets:
+                    before = len(nsets[dst])
+                    nsets[dst].update(nsets[src])
+                    if len(nsets[dst]) != before:
+                        changed = True
+    return nsets
+
+
+def _times_match_decimal(dat_t: Decimal, sta_t: Decimal) -> bool:
+    diff = abs(dat_t - sta_t)
+    scale = max(abs(dat_t), abs(sta_t))
+    tol = max(Decimal("1e-6"), Decimal("1e-5") * scale)
+    return diff <= tol
+
+
+def _parse_ccx_displacements_with_ids(
+    dat_path: Path,
+    *,
+    inp_path: Path | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Parse final-snapshot nodal displacements AND exact node IDs per set from a CalculiX .dat file.
+
+    F1 / R3-01 / R3-02 hardening:
     - Never silently truncate a displacement block on a malformed/corrupted nodal line (e.g. Fortran '*****').
-    - Verify the final displacement snapshot matches BOTH the latest step/increment/time seen anywhere
-      in the .dat file AND the final converged (step, increment) in the sibling .sta file (when present).
+    - Reject duplicate or non-positive node IDs inside any displacement block.
+    - Verify the final displacement snapshot matches the latest step/increment/time in .dat AND
+      the final converged (step, increment, time) in the sibling .sta file (when present).
+    - When sibling/explicit .inp defines an NSET present in the final displacement snapshot, verify
+      exact node-ID set equality (`parsed_node_ids == expected_inp_nset_ids`).
     """
     step = 0
     inc = 0
@@ -778,18 +885,22 @@ def _parse_ccx_displacements(dat_path: Path) -> dict[str, list[tuple[Fraction, F
                 continue
             m_dh = _CCX_DISP_HDR_RE.match(raw)
             if m_dh:
-                tm_pair = extract_solver._try_parse_exact_time(m_dh.group(2))
+                raw_t_tok = m_dh.group(2).strip()
+                tm_pair = extract_solver._try_parse_exact_time(raw_t_tok)
                 if tm_pair is None:
                     raise ValueError(
                         f"Malformed/non-finite timestamp in CalculiX displacement header at {dat_path.name}:{lineno}"
                     )
+                t_dec = Decimal(raw_t_tok.replace("D", "E").replace("d", "e"))
                 latest_output_key = (step, inc, tm_pair[1])
                 cur = {
                     "step": step,
                     "increment": inc,
                     "time_key": tm_pair[1],
+                    "time_dec": t_dec,
                     "set": m_dh.group(1),
                     "nodes": [],
+                    "node_ids": set(),
                     "line": lineno,
                 }
                 blocks.append(cur)
@@ -813,6 +924,16 @@ def _parse_ccx_displacements(dat_path: Path) -> dict[str, list[tuple[Fraction, F
                 continue
             parts = s.split()
             if len(parts) == 4 and parts[0].isdigit():
+                nid = int(parts[0])
+                if nid <= 0:
+                    raise ValueError(
+                        f"Non-positive node ID {nid} in CalculiX displacement row at {dat_path.name}:{lineno}"
+                    )
+                if nid in cur["node_ids"]:
+                    raise ValueError(
+                        f"Duplicate node ID {nid} in CalculiX displacement block for set {cur['set']!r} "
+                        f"at {dat_path.name}:{lineno}"
+                    )
                 vx = _parse_exact_decimal_fraction(parts[1])
                 vy = _parse_exact_decimal_fraction(parts[2])
                 vz = _parse_exact_decimal_fraction(parts[3])
@@ -820,6 +941,7 @@ def _parse_ccx_displacements(dat_path: Path) -> dict[str, list[tuple[Fraction, F
                     raise ValueError(
                         f"Malformed or non-finite displacement value at {dat_path.name}:{lineno}: {s!r}"
                     )
+                cur["node_ids"].add(nid)
                 cur["nodes"].append((vx, vy, vz))
             else:
                 # F1: NEVER silently truncate a CalculiX displacement block on corrupted rows (e.g. '*****')!
@@ -833,6 +955,7 @@ def _parse_ccx_displacements(dat_path: Path) -> dict[str, list[tuple[Fraction, F
 
     final_key = (blocks[-1]["step"], blocks[-1]["increment"], blocks[-1]["time_key"])
     final_step_inc = (blocks[-1]["step"], blocks[-1]["increment"])
+    final_time_dec: Decimal = blocks[-1]["time_dec"]
 
     if latest_step_inc > final_step_inc:
         raise ValueError(
@@ -845,20 +968,39 @@ def _parse_ccx_displacements(dat_path: Path) -> dict[str, list[tuple[Fraction, F
             f"{latest_output_key} in {dat_path.name} has no displacement table"
         )
 
+    # R3-02: verify BOTH (step, increment) AND converged time against sibling .sta (exact Decimal tokens).
     sta_path = dat_path.with_suffix(".sta")
     if sta_path.is_file():
         sta_info = extract_solver._parse_ccx_sta(sta_path)
+        if sta_info.get("parse_errors", 0) > 0:
+            raise ValueError(
+                f"Corrupted/incomplete sibling .sta file {sta_path.name}: {sta_info.get('parse_diagnostics')}"
+            )
         sta_incs = sta_info.get("increments") or []
-        if sta_incs:
-            sta_last = (int(sta_incs[-1]["step"]), int(sta_incs[-1]["increment"]))
-            if final_step_inc != sta_last:
-                raise ValueError(
-                    f"Stale CalculiX displacement snapshot {final_step_inc}: sibling .sta final "
-                    f"converged (step, increment) is {sta_last} without matching U output"
-                )
+        if not sta_incs:
+            raise ValueError(
+                f"Sibling .sta file {sta_path.name} has no converged increments to match displacement snapshot"
+            )
+        sta_last_rec = sta_incs[-1]
+        sta_last = (int(sta_last_rec["step"]), int(sta_last_rec["increment"]))
+        if final_step_inc != sta_last:
+            raise ValueError(
+                f"Stale CalculiX displacement snapshot {final_step_inc}: sibling .sta final "
+                f"converged (step, increment) is {sta_last} without matching U output"
+            )
+        sta_tot_t = Decimal(str(sta_last_rec["total_time_str"]).replace("D", "E").replace("d", "e"))
+        sta_step_t = Decimal(str(sta_last_rec["step_time_str"]).replace("D", "E").replace("d", "e"))
+        if not (_times_match_decimal(final_time_dec, sta_step_t) or _times_match_decimal(final_time_dec, sta_tot_t)):
+            raise ValueError(
+                f"CalculiX .dat displacement time ({final_time_dec}) mismatches sibling .sta final "
+                f"converged time (step_time={sta_step_t}, total_time={sta_tot_t})"
+            )
+
+    eff_inp = inp_path if inp_path is not None else dat_path.with_suffix(".inp")
+    inp_nsets = _parse_ccx_inp_nsets(eff_inp) if (eff_inp is not None and eff_inp.is_file()) else None
 
     scoped = [b for b in blocks if (b["step"], b["increment"], b["time_key"]) == final_key]
-    by_set: dict[str, list[tuple[Fraction, Fraction, Fraction]]] = {}
+    by_set: dict[str, dict[str, Any]] = {}
     for b in scoped:
         sname = str(b["set"])
         if sname in by_set:
@@ -867,8 +1009,32 @@ def _parse_ccx_displacements(dat_path: Path) -> dict[str, list[tuple[Fraction, F
             )
         if not b["nodes"]:
             raise ValueError(f"Empty displacement block for set {sname!r} in {dat_path.name}:{b['line']}")
-        by_set[sname] = b["nodes"]
+        if inp_nsets is not None:
+            exp_ids = inp_nsets.get(sname.strip().upper())
+            if exp_ids is not None and b["node_ids"] != exp_ids:
+                missing = sorted(exp_ids - b["node_ids"])[:10]
+                foreign = sorted(b["node_ids"] - exp_ids)[:10]
+                raise ValueError(
+                    f"Incomplete/corrupted CalculiX NSET {sname!r} in {dat_path.name}: "
+                    f"parsed {len(b['node_ids'])} nodes vs expected {len(exp_ids)} from {eff_inp.name} "
+                    f"(missing={missing}, foreign={foreign})"
+                )
+        by_set[sname] = {
+            "nodes": b["nodes"],
+            "node_ids": b["node_ids"],
+            "time_dec": b["time_dec"],
+        }
     return by_set
+
+
+def _parse_ccx_displacements(
+    dat_path: Path,
+    *,
+    inp_path: Path | None = None,
+) -> dict[str, list[tuple[Fraction, Fraction, Fraction]]]:
+    """Parse final-snapshot nodal displacements per set from a CalculiX .dat file."""
+    detailed = _parse_ccx_displacements_with_ids(dat_path, inp_path=inp_path)
+    return {k: v["nodes"] for k, v in detailed.items()}
 
 
 def _parse_mapdl_displacements(out_path: Path) -> dict[str, list[tuple[Fraction, Fraction, Fraction]]]:
@@ -947,6 +1113,7 @@ def _parse_mapdl_displacements(out_path: Path) -> dict[str, list[tuple[Fraction,
                     "time_key": cur_time_key,
                     "set": cur_tag,
                     "nodes": [],
+                    "node_ids": set(),
                     "line": lineno,
                 }
                 blocks.append(cur_blk)
@@ -958,6 +1125,12 @@ def _parse_mapdl_displacements(out_path: Path) -> dict[str, list[tuple[Fraction,
                 up = s.upper()
                 parts = s.split()
                 if len(parts) >= 4 and parts[0].isdigit():
+                    nid = int(parts[0])
+                    if nid <= 0 or nid in cur_blk["node_ids"]:
+                        raise ValueError(
+                            f"Invalid/duplicate MAPDL node ID {nid} in set {cur_blk['set']!r} "
+                            f"at {out_path.name}:{lineno}"
+                        )
                     vx = _parse_exact_decimal_fraction(parts[1])
                     vy = _parse_exact_decimal_fraction(parts[2])
                     vz = _parse_exact_decimal_fraction(parts[3])
@@ -965,6 +1138,7 @@ def _parse_mapdl_displacements(out_path: Path) -> dict[str, list[tuple[Fraction,
                         raise ValueError(
                             f"Malformed or non-finite MAPDL displacement at {out_path.name}:{lineno}: {s!r}"
                         )
+                    cur_blk["node_ids"].add(nid)
                     cur_blk["nodes"].append((vx, vy, vz))
                 elif parts and set(parts[0]) == {"*"} and len(parts) >= 4 and any(
                     _parse_exact_decimal_fraction(tok) is not None for tok in parts[1:4]
@@ -1181,16 +1355,54 @@ def _extract_single_solver_closure(
         )
 
     if chosen == "ccx":
-        by_set = _parse_ccx_displacements(solver_path)
+        eff_inp = inp_path if inp_path is not None else solver_path.with_suffix(".inp")
+        if eff_inp is None or not eff_inp.is_file():
+            raise ValueError(
+                f"CalculiX .inp file missing for {solver_path.name}; cannot verify NSET completeness (R3-01)"
+            )
+        inp_nsets = _parse_ccx_inp_nsets(eff_inp)
+        by_set_detail = _parse_ccx_displacements_with_ids(solver_path, inp_path=eff_inp)
+        by_set = {k: v["nodes"] for k, v in by_set_detail.items()}
         actual_a, nodes_a = _lookup_nset(by_set, nset_a, solver_path.name)
+        exp_a = inp_nsets.get(actual_a.strip().upper())
+        if not exp_a:
+            raise ValueError(
+                f"NSET {actual_a!r} is not defined in {eff_inp.name}; cannot verify nodal completeness (R3-01)"
+            )
+        if by_set_detail[actual_a]["node_ids"] != exp_a:
+            raise ValueError(
+                f"CalculiX NSET {actual_a!r} node set mismatch vs {eff_inp.name}: "
+                f"missing={sorted(exp_a - by_set_detail[actual_a]['node_ids'])[:10]}, "
+                f"foreign={sorted(by_set_detail[actual_a]['node_ids'] - exp_a)[:10]}"
+            )
         if solver_b_path is not None:
-            by_set_b = _parse_ccx_displacements(solver_b_path)
+            eff_inp_b = solver_b_path.with_suffix(".inp")
+            by_set_b_detail = _parse_ccx_displacements_with_ids(
+                solver_b_path, inp_path=eff_inp_b if eff_inp_b.is_file() else None
+            )
+            by_set_b = {k: v["nodes"] for k, v in by_set_b_detail.items()}
             actual_b, nodes_b = _lookup_nset(by_set_b, nset_b, solver_b_path.name)
+            if eff_inp_b.is_file():
+                inp_nsets_b = _parse_ccx_inp_nsets(eff_inp_b)
+                exp_b_2 = inp_nsets_b.get(actual_b.strip().upper())
+                if not exp_b_2 or by_set_b_detail[actual_b]["node_ids"] != exp_b_2:
+                    raise ValueError(f"CalculiX NSET {actual_b!r} incomplete vs {eff_inp_b.name} (R3-01)")
         else:
             actual_b, nodes_b = _lookup_nset(by_set, nset_b, solver_path.name)
             if actual_a.strip().upper() == actual_b.strip().upper():
                 raise ValueError(
                     f"Resolved nset_a ({actual_a!r}) and nset_b ({actual_b!r}) refer to the same node set"
+                )
+            exp_b = inp_nsets.get(actual_b.strip().upper())
+            if not exp_b:
+                raise ValueError(
+                    f"NSET {actual_b!r} is not defined in {eff_inp.name}; cannot verify nodal completeness (R3-01)"
+                )
+            if by_set_detail[actual_b]["node_ids"] != exp_b:
+                raise ValueError(
+                    f"CalculiX NSET {actual_b!r} node set mismatch vs {eff_inp.name}: "
+                    f"missing={sorted(exp_b - by_set_detail[actual_b]['node_ids'])[:10]}, "
+                    f"foreign={sorted(by_set_detail[actual_b]['node_ids'] - exp_b)[:10]}"
                 )
     elif chosen == "mapdl":
         by_set_a = _parse_mapdl_displacements(solver_path)
@@ -1384,45 +1596,124 @@ def _load_gci_uncertainty_um(
     if "exit_code" in data and (isinstance(data["exit_code"], bool) or data["exit_code"] != 0):
         blockers.append(f"gci_report exit_code={data['exit_code']!r} (must be 0)")
 
-    # Q2: independently recompute gci_fine_abs from primary GCI report quantities (Fs, r21, p, |f1-f2|)
-    #     and reject edited/underestimated gci_fine_abs OR mismatched fine QoI f1!
+    # Q2 / R3-03: independently recompute full 3-grid GCI via gci.gci(h1, f1, h2, f2, h3, f3, ...)
+    #             and verify r21, r32, p, regime, status, qoi_change_21_abs, gci_fine_abs, and f1!
     d_fs = _as_finite_decimal(data.get("Fs"))
     d_r21 = _as_finite_decimal(data.get("r21"))
+    d_r32 = _as_finite_decimal(data.get("r32"))
     d_p = _as_finite_decimal(data.get("observed_order_p"))
     d_e21 = _as_finite_decimal(data.get("qoi_change_21_abs"))
+    d_h1 = _as_finite_decimal(data.get("h1"))
+    d_h2 = _as_finite_decimal(data.get("h2"))
+    d_h3 = _as_finite_decimal(data.get("h3"))
     d_f1 = _as_finite_decimal(data.get("f1") if "f1" in data else data.get("f_fine"))
     d_f2 = _as_finite_decimal(data.get("f2"))
+    d_f3 = _as_finite_decimal(data.get("f3"))
+    d_h4 = _as_finite_decimal(data.get("h4")) if data.get("h4") is not None else None
+    d_f4 = _as_finite_decimal(data.get("f4")) if data.get("f4") is not None else None
+    d_formal = _as_finite_decimal(data.get("formal_order")) if data.get("formal_order") is not None else None
+    d_abs_tol = _as_finite_decimal(data.get("abs_tol")) if data.get("abs_tol") is not None else None
     recomputed_abs: Decimal | None = None
 
-    if d_fs is None or d_r21 is None or d_p is None or d_e21 is None:
-        blockers.append("gci_report missing primary GCI fields (Fs, r21, observed_order_p, qoi_change_21_abs) for recomputation")
-    elif d_fs < Decimal("1.25") or d_r21 < Decimal("1.3") or d_p <= 0 or d_e21 <= 0:
+    raw_triplet_present = [k for k in ("h1", "f1", "h2", "f2", "h3", "f3") if k in data and data[k] is not None]
+    if d_fs is None or d_r21 is None or d_r32 is None or d_p is None or d_e21 is None:
         blockers.append(
-            f"gci_report primary parameters fail PASS bounds (Fs={d_fs}, r21={d_r21}, p={d_p}, qoi_change_21_abs={d_e21})"
+            "gci_report missing primary GCI fields (Fs, r21, r32, observed_order_p, qoi_change_21_abs) for recomputation"
+        )
+    elif d_fs < Decimal("1.25") or d_r21 < Decimal("1.3") or d_r32 < Decimal("1.3") or d_p <= 0 or d_e21 <= 0:
+        blockers.append(
+            f"gci_report primary parameters fail PASS bounds "
+            f"(Fs={d_fs}, r21={d_r21}, r32={d_r32}, p={d_p}, qoi_change_21_abs={d_e21})"
+        )
+    elif d_f1 is None or d_f2 is None or d_f3 is None:
+        blockers.append(
+            f"gci_report missing raw 3-grid QoI values (f1, f2, f3) required for full R3-03 recomputation "
+            f"(present={raw_triplet_present})"
         )
     else:
-        with localcontext() as ctx:
-            ctx.prec = 50
-            if d_f1 is not None and d_f2 is not None:
-                e21_from_f = abs(d_f1 - d_f2)
-                if abs(e21_from_f - d_e21) > max(Decimal("1e-12"), Decimal("1e-5") * d_e21):
+        # Derive h1, h2, h3 either from explicit (h1, h2, h3) (all 3 required if any is present!)
+        # or from (1, r21, r21 * r32) when no h* keys are present.
+        h_present = [k for k in ("h1", "h2", "h3") if k in data and data[k] is not None]
+        if h_present and (d_h1 is None or d_h2 is None or d_h3 is None):
+            blockers.append(f"gci_report has partial mesh sizes (h1, h2, h3): present={h_present}")
+            use_h = None
+        elif d_h1 is not None and d_h2 is not None and d_h3 is not None:
+            use_h = (d_h1, d_h2, d_h3)
+        else:
+            use_h = (Decimal(1), d_r21, d_r21 * d_r32)
+
+        if use_h is not None:
+            try:
+                recomp = gci_calc.gci(
+                    use_h[0], d_f1, use_h[1], d_f2, use_h[2], d_f3,
+                    Fs=d_fs,
+                    formal_order=d_formal,
+                    h4=d_h4,
+                    f4=d_f4,
+                    abs_tol=d_abs_tol,
+                )
+            except ValueError as exc:
+                blockers.append(f"gci_report raw 3-grid recomputation failed: {exc}")
+                recomp = None
+
+            if recomp is not None:
+                if recomp.get("status") != "PASS" or recomp.get("valid") is not True:
                     blockers.append(
-                        f"gci_report |f1-f2|={e21_from_f} disagrees with qoi_change_21_abs={d_e21}"
+                        f"gci_report recomputed 3-grid status={recomp.get('status')!r}, "
+                        f"regime={recomp.get('regime')!r}, valid={recomp.get('valid')!r} (must be PASS/True)"
                     )
-            denom = (d_p * d_r21.ln()).exp() - Decimal(1)
-            if denom <= 0:
-                blockers.append(f"gci_report non-positive GCI denominator (r21^p - 1 = {denom})")
-            else:
-                recomputed_abs = (d_fs * d_e21) / denom
-                tol_abs = max(Decimal("1e-12"), Decimal("1e-4") * recomputed_abs)
-                if abs(dec_abs - recomputed_abs) > tol_abs:
+                if "regime" in data and data["regime"] != recomp.get("regime"):
                     blockers.append(
-                        f"gci_report gci_fine_abs={dec_abs} disagrees with recomputed "
-                        f"Fs*|f1-f2|/(r21^p-1)={recomputed_abs}"
+                        f"gci_report regime={data['regime']!r} disagrees with recomputed {recomp.get('regime')!r}"
                     )
-                # Conservative ceiling: never allow an edited/underestimated gci_fine_abs to shrink u_num_um!
-                eff_dec_abs = max(dec_abs, recomputed_abs)
-                u_um = _ceil_fraction(Fraction(eff_dec_abs) * length_to_um)
+                with localcontext() as ctx:
+                    ctx.prec = 50
+                    r21_rec = Decimal(str(recomp["r21"]))
+                    r32_rec = Decimal(str(recomp["r32"]))
+                    if abs(d_r21 - r21_rec) > max(Decimal("1e-9"), Decimal("1e-5") * r21_rec):
+                        blockers.append(f"gci_report r21={d_r21} disagrees with recomputed {r21_rec}")
+                    if abs(d_r32 - r32_rec) > max(Decimal("1e-9"), Decimal("1e-5") * r32_rec):
+                        blockers.append(f"gci_report r32={d_r32} disagrees with recomputed {r32_rec}")
+
+                    p_rec_f = recomp.get("observed_order_p")
+                    if p_rec_f is None or not math.isfinite(float(p_rec_f)) or float(p_rec_f) <= 0.0:
+                        blockers.append(f"gci_report recomputed observed_order_p invalid: {p_rec_f!r}")
+                    else:
+                        p_rec = Decimal(str(p_rec_f))
+                        if abs(d_p - p_rec) > max(Decimal("1e-6"), Decimal("1e-4") * p_rec):
+                            blockers.append(
+                                f"gci_report observed_order_p={d_p} disagrees with recomputed {p_rec}"
+                            )
+
+                    e21_rec = abs(d_f1 - d_f2)
+                    if abs(d_e21 - e21_rec) > max(Decimal("1e-12"), Decimal("1e-4") * max(e21_rec, d_e21)):
+                        blockers.append(
+                            f"gci_report qoi_change_21_abs={d_e21} disagrees with |f1-f2|={e21_rec}"
+                        )
+
+                    gci_abs_f = recomp.get("gci_fine_abs")
+                    if gci_abs_f is None or not math.isfinite(float(gci_abs_f)) or float(gci_abs_f) <= 0.0:
+                        blockers.append(f"gci_report recomputed gci_fine_abs invalid: {gci_abs_f!r}")
+                    else:
+                        recomputed_abs = Decimal(str(gci_abs_f))
+                        tol_abs = max(Decimal("1e-12"), Decimal("1e-4") * recomputed_abs)
+                        if abs(dec_abs - recomputed_abs) > tol_abs:
+                            blockers.append(
+                                f"gci_report gci_fine_abs={dec_abs} disagrees with recomputed "
+                                f"3-grid gci_fine_abs={recomputed_abs}"
+                            )
+                        # Conservative ceiling: never allow an edited/underestimated gci_fine_abs to shrink u_num_um!
+                        eff_dec_abs = max(dec_abs, recomputed_abs)
+                        u_um = _ceil_fraction(Fraction(eff_dec_abs) * length_to_um)
+
+                    d_gci_pct = _as_finite_decimal(data.get("gci_fine_pct"))
+                    gci_pct_f = recomp.get("gci_fine_pct")
+                    if d_gci_pct is not None and gci_pct_f is not None and math.isfinite(float(gci_pct_f)):
+                        gci_pct_rec = Decimal(str(gci_pct_f))
+                        if abs(d_gci_pct - gci_pct_rec) > max(Decimal("1e-9"), Decimal("1e-4") * abs(gci_pct_rec)):
+                            blockers.append(
+                                f"gci_report gci_fine_pct={d_gci_pct} disagrees with recomputed {gci_pct_rec}"
+                            )
 
     # Q2: verify GCI fine-grid QoI f1 matches the extracted fine clearance closure (within 1e-3 um = 1e-9 m / 1e-6 mm)!
     if expected_qoi_value is not None:
@@ -1867,6 +2158,7 @@ def _selftest() -> None:
     with tempfile.TemporaryDirectory() as td:
         tdp = Path(td)
         (tdp / "demo.inp").write_text(
+            "*NSET, NSET=SHIELD_OUTER\n1\n*NSET, NSET=VESSEL_INNER\n2\n"
             "*STEP\n*STATIC\n*TEMPERATURE\nNALL, 70.0\n*NODE PRINT, NSET=SHIELD_OUTER\nU\n*END STEP\n",
             encoding="utf-8",
         )

@@ -3052,6 +3052,7 @@ def test_clearance_evidence_from_solver_ccx_mapdl_ceilings_and_gci(tmp_path, cap
     tm_dat = tmp_path / "shield_tm.dat"
     tm_log = tmp_path / "shield_tm.log"
     tm_inp.write_text(
+        "*NSET, NSET=SHIELD_OUTER\n1\n*NSET, NSET=VESSEL_INNER\n2\n"
         "*STEP\n*STATIC\n*TEMPERATURE\nNALL, 70.0\n*NODE PRINT, NSET=SHIELD_OUTER\nU\n*END STEP\n",
         encoding="utf-8",
     )
@@ -3243,6 +3244,7 @@ def test_astra_triad11_signoff_f1_to_f6_and_x1_x2_closed(tmp_path, capsys):
     cad = "d" * 64
 
     base_inp = (
+        "*NSET, NSET=SHIELD_OUTER\n1, 2\n*NSET, NSET=VESSEL_INNER\n10\n"
         "*STEP\n*STATIC\n*TEMPERATURE\nNALL, 70.0\n"
         "*NODE PRINT, NSET=SHIELD_OUTER\nU\n*END STEP\n"
     )
@@ -3310,6 +3312,7 @@ def test_astra_triad11_signoff_f1_to_f6_and_x1_x2_closed(tmp_path, capsys):
         + "                                INCREMENT     1\n"
         + " displacements (vx,vy,vz) for set SHIELD_OUTER and time  0.2000000E+01\n"
         + "      1  1.000000E-03  0.000000E+00  0.000000E+00\n"
+        + "      2  9.000000E-04  0.000000E+00  0.000000E+00\n"
         + " displacements (vx,vy,vz) for set VESSEL_INNER and time  0.2000000E+01\n"
         + "     10 -2.000000E-04  0.000000E+00  0.000000E+00\n",
         sta_txt=sta_2steps,
@@ -3518,6 +3521,7 @@ def test_astra_triad11_round2_q1_q2_q11_q12_closed(tmp_path, capsys):
 
     cad = "e" * 64
     base_inp = (
+        "*NSET, NSET=SHIELD_OUTER\n1\n*NSET, NSET=VESSEL_INNER\n10\n"
         "*STEP\n*STATIC\n*TEMPERATURE\nNALL, 70.0\n"
         "*NODE PRINT, NSET=SHIELD_OUTER\nU\n*END STEP\n"
     )
@@ -3687,6 +3691,179 @@ def test_astra_triad11_round2_q1_q2_q11_q12_closed(tmp_path, capsys):
             u_num_um=5, revision="Rev B", qualified=True,
         )
         assert rec_q12["status"] == "DIAGNOSTIC" and rec_q12["analysis_kind"] == "unknown"
+
+
+def test_astra_triad11_round3_r3_01_r3_02_r3_03_closed(tmp_path, capsys):
+    import json
+
+    cad = "f" * 64
+
+    # --- R3-01: NSET completeness & duplicate/foreign node ID rejection (*INCLUDE + *NSET, GENERATE) ---
+    inc_nsets = tmp_path / "r3_nsets.inc"
+    inc_nsets.write_text(
+        "** comment line must be ignored\n"
+        "*NSET, NSET=SHIELD_OUTER, GENERATE\n"
+        "100, 102, 1\n"
+        "*NSET, NSET=VESSEL_INNER\n"
+        "262, 502, 507, 510\n",
+        encoding="utf-8",
+    )
+    inp_txt = (
+        "*INCLUDE, INPUT=r3_nsets.inc\n"
+        "*STEP\n*STATIC\n*TEMPERATURE\nNALL, 70.0\n"
+        "*NODE PRINT, NSET=SHIELD_OUTER\nU\n"
+        "*NODE PRINT, NSET=VESSEL_INNER\nU\n"
+        "*END STEP\n"
+    )
+    sta_ok = (
+        "SUMMARY OF JOB INFORMATION\n"
+        "  STEP      INC     ATT  ITRS     TOT TIME     STEP TIME      INC TIME\n"
+        "     1          1     1     1  0.100000E+01  0.100000E+01  0.100000E+01\n"
+    )
+    dat_whole = (
+        "                        S T E P       1\n"
+        "                                INCREMENT     1\n"
+        " displacements (vx,vy,vz) for set SHIELD_OUTER and time  0.1000000E+01\n"
+        "     100  1.500000E-04  0.000000E+00  0.000000E+00\n"
+        "     101  1.531230E-04  0.000000E+00  0.000000E+00\n"
+        "     102  1.500000E-04  0.000000E+00  0.000000E+00\n"
+        " displacements (vx,vy,vz) for set VESSEL_INNER and time  0.1000000E+01\n"
+        "     262  0.000000E+00  0.000000E+00  0.000000E+00\n"
+        "     502 -3.258525E-04  0.000000E+00  0.000000E+00\n"
+        "     507 -3.258525E-04  0.000000E+00  0.000000E+00\n"
+        "     510 -3.258525E-04  0.000000E+00  0.000000E+00\n"
+    )
+
+    def _mk_r3(stem: str, dat_s: str, sta_s: str = sta_ok, inp_s: str = inp_txt):
+        dp = tmp_path / f"{stem}.dat"
+        dp.write_text(dat_s, encoding="utf-8")
+        (tmp_path / f"{stem}.inp").write_text(inp_s, encoding="utf-8")
+        (tmp_path / f"{stem}.sta").write_text(sta_s, encoding="utf-8")
+        (tmp_path / f"{stem}.log").write_text(" Job finished\n", encoding="utf-8")
+        return dp
+
+    # Control (C8 real_whole): exact node set match via *INCLUDE + GENERATE -> QUALIFIED, 479 um!
+    dp_whole = _mk_r3("r3_whole", dat_whole)
+    rec_whole = clearance_evidence.extract_clearance_from_solver(
+        clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+        nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=dp_whole,
+        cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+        u_num_um=3, uncertainty_kind="interval_bound", revision="Rev B", qualified=True,
+    )
+    assert rec_whole["status"] == "QUALIFIED" and rec_whole["dg_thermal_um"] == 479
+
+    # C8 real_cut, real_gap, real_dup & C1 dropNode, repeatNode, foreignNode -> ALL MUST RAISE ValueError!
+    r3_01_mutations = {
+        "real_cut": dat_whole[:dat_whole.index("     502 ")],
+        "real_gap": dat_whole.replace("     502 -3.258525E-04  0.000000E+00  0.000000E+00\n", ""),
+        "real_dup": dat_whole.replace(
+            "     502 -3.258525E-04  0.000000E+00  0.000000E+00\n"
+            "     507 -3.258525E-04  0.000000E+00  0.000000E+00\n"
+            "     510 -3.258525E-04  0.000000E+00  0.000000E+00\n",
+            "     262  0.000000E+00  0.000000E+00  0.000000E+00\n" * 3,
+        ),
+        "drop_gen_node": dat_whole.replace("     101  1.531230E-04  0.000000E+00  0.000000E+00\n", ""),
+        "foreign_node": dat_whole.replace("     101 ", "  999999 "),
+    }
+    for tag, bad_dat in r3_01_mutations.items():
+        dp_bad = _mk_r3(f"r3_01_{tag}", bad_dat)
+        with pytest.raises(ValueError):
+            clearance_evidence.extract_clearance_from_solver(
+                clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+                nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=dp_bad,
+                cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+                u_num_um=3, uncertainty_kind="interval_bound", revision="Rev B", qualified=True,
+            )
+
+    # Missing NSET definition in .inp -> MUST RAISE ValueError!
+    dp_no_nset = _mk_r3(
+        "r3_01_no_nset",
+        dat_whole,
+        inp_s="*STEP\n*STATIC\n*TEMPERATURE\nNALL, 70.0\n*END STEP\n",
+    )
+    with pytest.raises(ValueError, match="not defined"):
+        clearance_evidence.extract_clearance_from_solver(
+            clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+            nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=dp_no_nset,
+            cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+            u_num_um=3, uncertainty_kind="interval_bound", revision="Rev B", qualified=True,
+        )
+
+    # --- R3-02: STA vs DAT time verification (C1 datTime / staTime + corrupt STA) ---
+    dp_dat_time = _mk_r3("r3_02_dat_time", dat_whole.replace("0.1000000E+01", "0.1000000E+00"))
+    with pytest.raises(ValueError, match="mismatches sibling .sta"):
+        clearance_evidence.extract_clearance_from_solver(
+            clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+            nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=dp_dat_time,
+            cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+            u_num_um=3, uncertainty_kind="interval_bound", revision="Rev B", qualified=True,
+        )
+
+    dp_sta_time = _mk_r3("r3_02_sta_time", dat_whole, sta_s=sta_ok.replace("0.100000E+01", "0.200000E+01"))
+    with pytest.raises(ValueError, match="mismatches sibling .sta"):
+        clearance_evidence.extract_clearance_from_solver(
+            clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+            nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=dp_sta_time,
+            cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+            u_num_um=3, uncertainty_kind="interval_bound", revision="Rev B", qualified=True,
+        )
+
+    dp_corrupt_sta = _mk_r3("r3_02_bad_sta", dat_whole, sta_s=sta_ok + "     1   1   1\n")
+    with pytest.raises(ValueError, match="Corrupted/incomplete sibling .sta"):
+        clearance_evidence.extract_clearance_from_solver(
+            clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+            nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=dp_corrupt_sta,
+            cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+            u_num_um=3, uncertainty_kind="interval_bound", revision="Rev B", qualified=True,
+        )
+
+    # --- R3-03: Full 3-grid GCI recomputation (C6 changeP / badCoarse / missingF3 / noData / rMismatch / good) ---
+    # Honest closure on dp_whole = 1.531230e-4 - (-3.258525e-4) = 0.0004789755 m
+    rc_g3 = gci.main([
+        "1.0", "0.0004789755", "2.0", "0.0004735000", "4.0", "0.0004500000",
+        "--formal-order", "2.0", "--mode", "cryo", "--revision", "Rev B",
+        "--cad-sha256", cad, "--canonical-status", "--json",
+    ])
+    assert rc_g3 == 0
+    gci_good = json.loads(capsys.readouterr().out)
+    gp_good = tmp_path / "r3_03_good.json"
+    gp_good.write_text(json.dumps(gci_good), encoding="utf-8")
+
+    rec_g3_ok = clearance_evidence.extract_clearance_from_solver(
+        clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+        nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=dp_whole,
+        cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+        gci_report_path=gp_good, revision="Rev B", qualified=True,
+    )
+    assert rec_g3_ok["status"] == "QUALIFIED" and rec_g3_ok["u_num_um"] == 3
+
+    for tag in ("changeP", "badCoarse", "missingF3", "noData", "rMismatch"):
+        g_mod = json.loads(json.dumps(gci_good))
+        if tag == "changeP":
+            g_mod["observed_order_p"] = 4
+            g_mod["gci_fine_abs"] = 1.25 * g_mod["qoi_change_21_abs"] / 15.0
+            g_mod["gci_fine_pct"] = 100.0 * g_mod["gci_fine_abs"] / g_mod["f1"]
+        elif tag == "badCoarse":
+            g_mod["f3"] = 2.0 * g_mod["f1"]
+        elif tag == "missingF3":
+            g_mod.pop("f3")
+        elif tag == "noData":
+            for k in ("f1", "f2", "f3", "h1", "h2", "h3"):
+                g_mod.pop(k, None)
+        elif tag == "rMismatch":
+            g_mod["r32"] = 0.2
+        gp_mod = tmp_path / f"r3_03_{tag}.json"
+        gp_mod.write_text(json.dumps(g_mod), encoding="utf-8")
+        rec_mod = clearance_evidence.extract_clearance_from_solver(
+            clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+            nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=dp_whole,
+            cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+            gci_report_path=gp_mod, revision="Rev B", qualified=True,
+        )
+        assert rec_mod["status"] == "DIAGNOSTIC", f"R3-03 {tag} must be DIAGNOSTIC, got {rec_mod}"
+        if tag == "changeP":
+            # Must NOT shrink u_num_um to 1 um when honest 3-grid recomputation gives 3 um!
+            assert rec_mod["u_num_um"] == 3
 
 
 if __name__ == "__main__":

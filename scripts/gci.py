@@ -504,6 +504,8 @@ def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None, ab
         "f2": float(df2),
         "h3": float(dh3),
         "f3": float(df3),
+        "h4": float(dh4) if dh4 is not None else None,
+        "f4": float(df4) if df4 is not None else None,
         "regime": regime,
         "convergence_ratio_R": R,
         "r_crit": r_crit,

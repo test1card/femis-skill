@@ -398,37 +398,74 @@ def detect_solver(path: Path) -> str:
 def _parse_ccx_sta(sta_path: Path) -> dict[str, Any]:
     increments: list[dict[str, Any]] = []
     max_attempts = 0
+    parse_errors = 0
+    parse_diagnostics: list[str] = []
     with sta_path.open("r", encoding="utf-8", errors="replace") as fh:
         for lineno, line in enumerate(fh, 1):
-            parts = line.split()
-            if len(parts) == 7:
-                try:
-                    step = int(parts[0])
-                    inc = int(parts[1])
-                    att = int(parts[2])
-                    itrs = int(parts[3])
-                    tot_t = _parse_float(parts[4])
-                    step_t = _parse_float(parts[5])
-                    inc_t = _parse_float(parts[6])
-                except ValueError:
-                    continue
-                max_attempts = max(max_attempts, att)
-                increments.append({
-                    "step": step,
-                    "increment": inc,
-                    "attempts": att,
-                    "iterations": itrs,
-                    "total_time": tot_t,
-                    "step_time": step_t,
-                    "inc_time": inc_t,
-                    "line": lineno,
-                })
+            s = line.strip()
+            if not s:
+                continue
+            up = s.upper()
+            if (
+                up.startswith("SUMMARY OF JOB")
+                or up.startswith("STEP")
+                or up.startswith("THE ANALYSIS HAS")
+                or set(s) <= {"-", "=", "*"}
+            ):
+                continue
+            parts = s.split()
+            if len(parts) != 7:
+                parse_errors += 1
+                parse_diagnostics.append(f"Malformed/incomplete .sta row at {sta_path.name}:{lineno}: {s!r}")
+                continue
+            # Unconverged cutback attempts carry a trailing 'U' on ATT (e.g. '1U'); skip cleanly.
+            if parts[2].upper().endswith("U") and parts[2][:-1].isdigit():
+                continue
+            try:
+                step = int(parts[0])
+                inc = int(parts[1])
+                att = int(parts[2])
+                itrs = int(parts[3])
+            except ValueError:
+                parse_errors += 1
+                parse_diagnostics.append(f"Non-integer step/inc/att/itrs in .sta at {sta_path.name}:{lineno}: {s!r}")
+                continue
+            if step < 1 or inc < 1 or att < 1 or itrs < 0:
+                parse_errors += 1
+                parse_diagnostics.append(f"Out-of-range step/inc/att/itrs in .sta at {sta_path.name}:{lineno}: {s!r}")
+                continue
+            t_tot = _try_parse_exact_time(parts[4])
+            t_step = _try_parse_exact_time(parts[5])
+            t_inc = _try_parse_exact_time(parts[6])
+            if t_tot is None or t_step is None or t_inc is None:
+                parse_errors += 1
+                parse_diagnostics.append(f"Malformed/non-finite time token in .sta at {sta_path.name}:{lineno}: {s!r}")
+                continue
+            max_attempts = max(max_attempts, att)
+            increments.append({
+                "step": step,
+                "increment": inc,
+                "attempts": att,
+                "iterations": itrs,
+                "total_time": t_tot[0],
+                "step_time": t_step[0],
+                "inc_time": t_inc[0],
+                "total_time_str": parts[4],
+                "step_time_str": parts[5],
+                "inc_time_str": parts[6],
+                "line": lineno,
+            })
     return {
         "path": str(sta_path),
         "sha256": sha256_file(sta_path),
         "converged_increments": len(increments),
         "max_attempts": max_attempts,
         "final_total_time": increments[-1]["total_time"] if increments else None,
+        "final_step_time": increments[-1]["step_time"] if increments else None,
+        "final_total_time_str": increments[-1]["total_time_str"] if increments else None,
+        "final_step_time_str": increments[-1]["step_time_str"] if increments else None,
+        "parse_errors": parse_errors,
+        "parse_diagnostics": parse_diagnostics,
         "increments": increments,
     }
 
