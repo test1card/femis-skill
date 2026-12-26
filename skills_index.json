@@ -25,5 +25,5 @@
     { "file": "scripts/yplus.py", "summary": "y+ first-cell-height estimator for wall-bounded CFD meshing." }
   ],
   "evals": { "file": "evals/prompts.json", "cases": 40, "runner": "scripts/run_skill_evals.py" },
-  "tests": { "file": "tests/test_scripts.py", "checks": 119 }
+  "tests": { "file": "tests/test_scripts.py", "checks": 120 }
 }

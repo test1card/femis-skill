@@ -1722,68 +1722,103 @@ def qualify_quantity(
     else:
         qid_raw = str(out.get("quantity_id") or "")
         qid_norm = qid_raw.strip().lower()
-        tokens = [t for t in re.split(r"[^a-z0-9]+", qid_norm) if t]
-        tok_set = set(tokens)
 
-        matched_dims: list[tuple[str, tuple[str, ...]]] = []
-        if tok_set & {"temp", "temperature"}:
-            matched_dims.append(("temperature", ("K", "degC")))
-        if tok_set & {"reaction", "force"}:
-            matched_dims.append(("force", ("N", "mN")))
-        if "heat" in tok_set:
-            matched_dims.append(("heat_flow", ("W", "mW")))
-        if "mass" in tok_set:
-            matched_dims.append(("mass", ("kg", "g")))
-        if (tok_set & {"freq", "frequency", "hz", "mhz"}) or re.fullmatch(r"mode_\d+(?:_m?hz)?", qid_norm):
-            matched_dims.append(("frequency", ("Hz", "mHz")))
-        if "buckling" in tok_set:
-            matched_dims.append(("buckling_factor", ("dimensionless",)))
-        if tok_set & {"disp", "displacement", "clearance", "gap", "deflection"}:
-            matched_dims.append(("length", ("m", "mm", "um")))
-        if tok_set & {"stress", "mises", "pressure"}:
-            matched_dims.append(("stress", ("Pa", "kPa", "MPa")))
+        # Step 1: Match structured FEMis prefix families FIRST so arbitrary node-set names
+        # (e.g. set:N, set:TEMP, set:COLD_MASS in heat_flow_<SET> or reaction_fz_<SET>)
+        # are NEVER mistaken for unit suffixes or conflicting physical dimensions.
+        structured_dim: tuple[str, tuple[str, ...]] | None = None
+        if re.fullmatch(r"reaction_(?:fx|fy|fz|mag)_.+", qid_norm):
+            structured_dim = ("force", ("N", "mN"))
+        elif re.fullmatch(r"heat_flow_.+", qid_norm):
+            structured_dim = ("heat_flow", ("W", "mW"))
+        elif re.fullmatch(r"buckling_factor_\d+", qid_norm):
+            structured_dim = ("buckling_factor", ("dimensionless",))
+        elif re.fullmatch(r"mode_\d+(?:_m?hz)?", qid_norm):
+            structured_dim = ("frequency", ("Hz", "mHz"))
+        elif qid_norm == "total_mass":
+            structured_dim = ("mass", ("kg", "g"))
+        elif qid_norm in ("temp_min", "temp_max"):
+            structured_dim = ("temperature", ("K", "degC"))
 
-        if len(matched_dims) == 0:
-            blockers.append(
-                f"unrecognized physical dimension for quantity_id {qid_raw!r}; cannot qualify without known dimension"
-            )
-        elif len(matched_dims) > 1:
-            blockers.append(
-                f"ambiguous physical dimension {[d[0] for d in matched_dims]} for quantity_id {qid_raw!r}"
-            )
-        else:
-            dim_name, allowed_u = matched_dims[0]
+        if structured_dim is not None:
+            dim_name, allowed_u = structured_dim
             if unit not in allowed_u:
                 blockers.append(
                     f"unit {unit!r} incompatible with {dim_name} quantity_id {qid_raw!r} (expected {allowed_u})"
                 )
+        else:
+            # Step 2: General/consumer quantity_id (e.g. max_temp_K, temp_max_K, max_disp_um).
+            # Strip trailing set name from location ("set:<SET>") if present so arbitrary set
+            # suffixes cannot pollute dimension detection on custom prefixed IDs either.
+            loc_raw = str(out.get("location") or "").strip()
+            qid_for_dim = qid_norm
+            if loc_raw.lower().startswith("set:"):
+                set_suffix = "_" + loc_raw[4:].strip().lower()
+                if len(set_suffix) > 1 and qid_for_dim.endswith(set_suffix) and len(qid_for_dim) > len(set_suffix):
+                    qid_for_dim = qid_for_dim[: -len(set_suffix)]
 
-        # Also enforce explicit unit suffix consistency if present (e.g. _K, _Hz, _N, _W, _kg).
-        suffix_dim_map: dict[str, tuple[str, ...]] = {
-            "k": ("K",),
-            "mk": ("K",),
-            "degc": ("degC",),
-            "n": ("N", "mN"),
-            "mn": ("N", "mN"),
-            "w": ("W", "mW"),
-            "mw": ("W", "mW"),
-            "hz": ("Hz", "mHz"),
-            "mhz": ("Hz", "mHz"),
-            "kg": ("kg", "g"),
-            "g": ("kg", "g"),
-            "pa": ("Pa", "kPa", "MPa"),
-            "kpa": ("Pa", "kPa", "MPa"),
-            "mpa": ("Pa", "kPa", "MPa"),
-            "m": ("m", "mm", "um"),
-            "mm": ("m", "mm", "um"),
-            "um": ("m", "mm", "um"),
-        }
-        if len(tokens) >= 2 and tokens[-1] in suffix_dim_map:
-            exp_u = suffix_dim_map[tokens[-1]]
-            if unit not in exp_u:
+            tokens = [t for t in re.split(r"[^a-z0-9]+", qid_for_dim) if t]
+            tok_set = set(tokens)
+
+            matched_dims: list[tuple[str, tuple[str, ...]]] = []
+            if tok_set & {"temp", "temperature"}:
+                matched_dims.append(("temperature", ("K", "degC")))
+            if tok_set & {"reaction", "force"}:
+                matched_dims.append(("force", ("N", "mN")))
+            if "heat" in tok_set:
+                matched_dims.append(("heat_flow", ("W", "mW")))
+            if "mass" in tok_set:
+                matched_dims.append(("mass", ("kg", "g")))
+            if tok_set & {"freq", "frequency", "hz", "mhz"}:
+                matched_dims.append(("frequency", ("Hz", "mHz")))
+            if "buckling" in tok_set:
+                matched_dims.append(("buckling_factor", ("dimensionless",)))
+            if tok_set & {"disp", "displacement", "clearance", "gap", "deflection"}:
+                matched_dims.append(("length", ("m", "mm", "um")))
+            if tok_set & {"stress", "mises", "pressure"}:
+                matched_dims.append(("stress", ("Pa", "kPa", "MPa")))
+
+            if len(matched_dims) == 0:
                 blockers.append(
-                    f"unit {unit!r} conflicts with explicit unit suffix '_{tokens[-1]}' in quantity_id {qid_raw!r}"
+                    f"unrecognized physical dimension for quantity_id {qid_raw!r}; cannot qualify without known dimension"
                 )
+            elif len(matched_dims) > 1:
+                blockers.append(
+                    f"ambiguous physical dimension {[d[0] for d in matched_dims]} for quantity_id {qid_raw!r}"
+                )
+            else:
+                dim_name, allowed_u = matched_dims[0]
+                if unit not in allowed_u:
+                    blockers.append(
+                        f"unit {unit!r} incompatible with {dim_name} quantity_id {qid_raw!r} (expected {allowed_u})"
+                    )
+
+            # Enforce explicit unit suffix consistency on non-set quantity IDs (e.g. max_temp_K, mode_1_Hz).
+            suffix_dim_map: dict[str, tuple[str, ...]] = {
+                "k": ("K",),
+                "mk": ("K",),
+                "degc": ("degC",),
+                "n": ("N", "mN"),
+                "mn": ("N", "mN"),
+                "w": ("W", "mW"),
+                "mw": ("W", "mW"),
+                "hz": ("Hz", "mHz"),
+                "mhz": ("Hz", "mHz"),
+                "kg": ("kg", "g"),
+                "g": ("kg", "g"),
+                "pa": ("Pa", "kPa", "MPa"),
+                "kpa": ("Pa", "kPa", "MPa"),
+                "mpa": ("Pa", "kPa", "MPa"),
+                "m": ("m", "mm", "um"),
+                "mm": ("m", "mm", "um"),
+                "um": ("m", "mm", "um"),
+            }
+            if len(tokens) >= 2 and tokens[-1] in suffix_dim_map:
+                exp_u = suffix_dim_map[tokens[-1]]
+                if unit not in exp_u:
+                    blockers.append(
+                        f"unit {unit!r} conflicts with explicit unit suffix '_{tokens[-1]}' in quantity_id {qid_raw!r}"
+                    )
 
     try:
         units_check.validate_sha256(out.get("source_sha256"), "source_sha256", allow_none=False)

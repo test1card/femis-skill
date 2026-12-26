@@ -2639,5 +2639,115 @@ def test_astra_final_signoff_f1_f2_x1_closed(tmp_path):
         clearance_evidence.validate_working_clearance_fem(bad_tv)
 
 
+def test_astra_reaudit_n8_and_n9_closed(tmp_path):
+    import json
+
+    cad, sol = "1" * 64, "2" * 64
+    good = clearance_evidence.build_working_clearance_fem(
+        clearance_id="shield_s1_to_vessel_radial",
+        cad_sha256=cad,
+        solver_sha256=sol,
+        mode="cryo_4K_70K",
+        dg_thermal_um=650,
+        dg_mech_um=150,
+        u_num_um=100,
+        revision="Rev 1",
+        qualified=True,
+    )
+    clearance_evidence.validate_working_clearance_fem(good)
+    items = list(good["triad_envelope"]["checked_items"])
+    assert len(items) == 7
+
+    # N8: Reject extra 8th item, duplicate item, padded revision/tool_version, null cad/rev,
+    #     and conflicting top-level open_limitations / load_drift_contaminated.
+    bad_variants = []
+    for key, val in (
+        ("checked_items", items + ["other"]),
+        ("checked_items", items + items[:1]),
+        ("checked_items", [" " + x + " " for x in items]),
+        ("cad_sha256", None),
+        ("revision", None),
+        ("revision", " Rev 1 "),
+        ("tool_version", " 1.3.0 "),
+        ("open_limitations", ["load drift"]),
+    ):
+        v = json.loads(json.dumps(good))
+        v["triad_envelope"][key] = val
+        bad_variants.append((f"env.{key}", v))
+
+    v_top_lim = json.loads(json.dumps(good))
+    v_top_lim["open_limitations"] = ["load drift"]
+    bad_variants.append(("top.open_limitations", v_top_lim))
+
+    v_top_flag = json.loads(json.dumps(good))
+    v_top_flag["load_drift_contaminated"] = True
+    bad_variants.append(("top.load_drift_contaminated", v_top_flag))
+
+    for label, variant in bad_variants:
+        with pytest.raises(ValueError, match="."):
+            clearance_evidence.validate_working_clearance_fem(variant)
+
+    # N9: Arbitrary node-set names (N, TEMP, COLD_MASS, SINK) on heat_flow_<SET> and reaction_fz_<SET>
+    #     MUST qualify cleanly when unit matches physical family, while wrong unit still fails!
+    for port in ("SINK", "N", "TEMP", "COLD_MASS"):
+        dat = tmp_path / f"port_{port}.dat"
+        log = tmp_path / f"port_{port}.log"
+        dat.write_text(
+            f" total heat generation for set {port} and time 1\n"
+            f"  -9.0\n"
+            f" total heat generation for set B and time 1\n"
+            f"  -8.0\n"
+            f" total force (fx,fy,fz) for set {port} and time 1\n"
+            f"  0.0  0.0  100.0\n",
+            encoding="utf-8",
+        )
+        log.write_text(" Job finished\n", encoding="utf-8")
+        ev = extract_solver.extract_solver_evidence(dat, unit_system="SI-m", mode="cryo_4K_70K", cad_sha256=cad)
+        assert extract_solver.audit_evidence(ev, expected_heat=17.0)["overall"] == "PASS"
+
+        q_heat = next(z for z in ev["quantities"] if z["quantity_id"] == f"heat_flow_{port}")
+        qt_heat = extract_solver.qualify_quantity(
+            q_heat,
+            solver_health_passed=True,
+            balance_passed=True,
+            load_drift_passed=True,
+            fixed_location_verified=True,
+            physical_basis_verified=True,
+            gci_passed=True,
+            uncertainty_kind="gci_bound",
+            uncertainty_half_width=0.1,
+        )
+        assert qt_heat["status"] == "QUALIFIED", f"N9 heat_flow_{port} failed: {qt_heat}"
+
+        q_rx = next(z for z in ev["quantities"] if z["quantity_id"] == f"reaction_fz_{port}")
+        qt_rx = extract_solver.qualify_quantity(
+            q_rx,
+            solver_health_passed=True,
+            balance_passed=True,
+            load_drift_passed=True,
+            fixed_location_verified=True,
+            physical_basis_verified=True,
+            gci_passed=True,
+            uncertainty_kind="gci_bound",
+            uncertainty_half_width=0.5,
+        )
+        assert qt_rx["status"] == "QUALIFIED", f"N9 reaction_fz_{port} failed: {qt_rx}"
+
+        # Wrong unit ("N") on heat_flow_N MUST still be blocked (preserves F2!).
+        q_bad_u = dict(q_heat, unit="N", uncertainty=dict(q_heat["uncertainty"], unit="N"))
+        qt_bad = extract_solver.qualify_quantity(
+            q_bad_u,
+            solver_health_passed=True,
+            balance_passed=True,
+            load_drift_passed=True,
+            fixed_location_verified=True,
+            physical_basis_verified=True,
+            gci_passed=True,
+            uncertainty_kind="gci_bound",
+            uncertainty_half_width=0.1,
+        )
+        assert qt_bad["status"] == "DIAGNOSTIC"
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
