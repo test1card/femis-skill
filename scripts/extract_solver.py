@@ -468,11 +468,8 @@ def _resolve_primary_analysis_kind(kinds: list[str]) -> str:
     kset = set(dedup)
     if kset == {"static", "thermo_mechanical"}:
         return "thermo_mechanical"
-    if kset == {"static", "buckling"}:
-        return "buckling"
-    if kset == {"static", "modal"}:
-        return "modal"
-    # Conflicting multi-physics/mixed steps (e.g. modal+thermal, buckling+thermal, modal+buckling) fail closed.
+    # Conflicting multi-physics/mixed steps (modal+static, buckling+static, thermal+static,
+    # modal+thermal, modal+buckling, buckling+thermal, etc.) fail closed to 'unknown'.
     return "unknown"
 
 
@@ -784,25 +781,26 @@ def extract_ccx(
                 cur_temp_block = None
                 continue
 
-            if "E I G E N V A L U E   O U T P U T" in raw:
+            compact_hdr = re.sub(r"\s+", "", raw).upper()
+            if "EIGENVALUEOUTPUT" in compact_hdr:
                 _abandon_pending(f"Incomplete pending record before EIGENVALUE header at line {lineno}.")
                 has_eigen_banner = True
                 section = "EIGEN"
                 cur_temp_block = None
                 continue
-            if "B U C K L I N G   F A C T O R   O U T P U T" in raw:
+            if "BUCKLINGFACTOROUTPUT" in compact_hdr:
                 _abandon_pending(f"Incomplete pending record before BUCKLING header at line {lineno}.")
                 has_buckle_banner = True
                 section = "BUCKLE"
                 cur_temp_block = None
                 continue
-            if "T O T A L   E F F E C T I V E   M A S S" in raw:
+            if "TOTALEFFECTIVEMASS" in compact_hdr:
                 _abandon_pending(f"Incomplete pending record before TOTAL EFFECTIVE MASS header at line {lineno}.")
                 section = None
                 cur_temp_block = None
                 pending = {"kind": "total_mass"}
                 continue
-            if "P A R T I C I P A T I O N   F A C T O R S" in raw or "E F F E C T I V E   M O D A L   M A S S" in raw:
+            if "PARTICIPATIONFACTORS" in compact_hdr or "EFFECTIVEMODALMASS" in compact_hdr:
                 _abandon_pending(f"Incomplete pending record before modal-mass header at line {lineno}.")
                 section = None
                 cur_temp_block = None
@@ -947,6 +945,7 @@ def extract_ccx(
                 siblings["inp"] = _parse_ccx_inp_summary(sib_inp)
 
     # Deterministic analysis_kind detection from raw .inp + .dat (never from CLI overrides).
+    # X1: check conflicts before priorities; never promote bare U/S/RF tables without .inp step to 'static'.
     inp_kinds = _detect_ccx_inp_analysis_kinds(resolved_inp) if resolved_inp is not None else []
     detected_kinds: list[str] = list(inp_kinds)
     has_struct_dat = bool(reactions or has_disp_output or has_stress_output)
@@ -958,20 +957,23 @@ def extract_ccx(
         if "buckling" not in detected_kinds:
             detected_kinds.append("buckling")
     if not inp_kinds:
-        if has_struct_dat and has_therm_dat:
-            if "thermo_mechanical" not in detected_kinds:
-                detected_kinds.append("thermo_mechanical")
-        elif has_struct_dat:
-            if "static" not in detected_kinds:
+        # Without an explicit .inp step header, only unambiguous modal/buckling/thermal-only
+        # banners classify directly; bare displacement/stress/force output remains 'unknown',
+        # and modal/buckling mixed with structural or thermal output fails closed to 'unknown'.
+        if has_eigen_banner or modes or has_buckle_banner or buckling_factors:
+            if has_struct_dat and "static" not in detected_kinds:
                 detected_kinds.append("static")
-        elif has_therm_dat:
+            if has_therm_dat and "thermal" not in detected_kinds:
+                detected_kinds.append("thermal")
+        elif has_therm_dat and not has_struct_dat:
             if "thermal" not in detected_kinds:
                 detected_kinds.append("thermal")
     else:
-        # Guard against .dat contradicting .inp (e.g. static .inp paired with thermal-only .dat).
-        if has_struct_dat and has_therm_dat and "static" in detected_kinds and "thermo_mechanical" not in detected_kinds:
-            detected_kinds = ["thermo_mechanical" if k == "static" else k for k in detected_kinds]
-        elif has_therm_dat and not has_struct_dat and "thermal" not in detected_kinds and "thermo_mechanical" not in detected_kinds:
+        # Guard against .dat contradicting .inp (e.g. *HEAT TRANSFER .inp paired with structural .dat,
+        # or *STATIC .inp paired with thermal-only .dat).
+        if has_struct_dat and "thermal" in detected_kinds and "static" not in detected_kinds and "thermo_mechanical" not in detected_kinds:
+            detected_kinds.append("static")
+        if has_therm_dat and not has_struct_dat and "thermal" not in detected_kinds and "thermo_mechanical" not in detected_kinds:
             detected_kinds.append("thermal")
     analysis_kind = _resolve_primary_analysis_kind(detected_kinds)
     analysis_kinds = list(dict.fromkeys(detected_kinds))
@@ -1095,6 +1097,7 @@ def extract_mapdl(out_path: Path, *, include_siblings: bool = True) -> dict[str,
     mapdl_has_thermal_load = False
     mapdl_has_thermal_bc = False
     mapdl_has_disp_out = False
+    last_antype: str | None = None
     cur_step: int | None = None
     cur_substep: int | None = None
     cur_time: float | None = None
@@ -1266,22 +1269,29 @@ def extract_mapdl(out_path: Path, *, include_siblings: bool = True) -> dict[str,
                     fsum_buf[comp] = (val, lineno)
                 continue
 
-            if "ANTYPE,BUCKLE" in raw.upper() or "BUCKLING ANALYSIS" in raw.upper():
-                seen_buckling_context = True
-                mapdl_has_buckling = True
-
-            # Strip inline APDL comments starting with '!' before scanning command markers.
+            # X2: strip inline APDL comments starting with '!' BEFORE scanning any command or banner.
             code_part = raw.split("!", 1)[0]
+            code_up = code_part.upper()
             m_antype = _MAPDL_ANTYPE_RE.search(code_part)
             if m_antype:
                 at_tok = m_antype.group(1).upper()
                 if at_tok in ("STATIC", "0"):
                     mapdl_has_static = True
+                    last_antype = "static"
                 elif at_tok in ("BUCKLE", "1"):
                     seen_buckling_context = True
                     mapdl_has_buckling = True
+                    last_antype = "buckling"
                 elif at_tok in ("MODAL", "2"):
                     mapdl_has_modal = True
+                    last_antype = "modal"
+            if re.search(r"\bBUCKLING\s+ANALYSIS\b", code_up):
+                seen_buckling_context = True
+                mapdl_has_buckling = True
+            if re.search(r"\bMODAL\s+ANALYSIS\b", code_up):
+                mapdl_has_modal = True
+            if re.search(r"\bTHERMAL\s+ANALYSIS\b", code_up):
+                mapdl_has_thermal_type = True
             if _MAPDL_THERMAL_LOAD_RE.search(code_part):
                 mapdl_has_thermal_load = True
             if _MAPDL_THERMAL_BC_RE.search(code_part):
@@ -1457,7 +1467,29 @@ def extract_mapdl(out_path: Path, *, include_siblings: bool = True) -> dict[str,
     if mapdl_has_buckling or buckling_factors:
         if "buckling" not in mapdl_kinds:
             mapdl_kinds.append("buckling")
-    analysis_kind = _resolve_primary_analysis_kind(mapdl_kinds)
+
+    # X2: conflicting mixed steps (e.g. MODAL ANALYSIS + PRNSOL,U or ANTYPE,2 + ANTYPE,STATIC)
+    # fail closed to 'unknown'. Only genuine pre-stressed/1g-checked MAPDL buckling or modal runs
+    # (final ANTYPE/Analysis Type = buckling/modal, actual extracted factors/modes, no PRNSOL,U)
+    # resolve to 'buckling' or 'modal'.
+    kset_m = set(mapdl_kinds)
+    last_at_up = analysis_types[-1].upper() if analysis_types else ""
+    if (
+        kset_m == {"static", "buckling"}
+        and bool(buckling_factors)
+        and not mapdl_has_disp_out
+        and (last_antype == "buckling" or "BUCKL" in last_at_up)
+    ):
+        analysis_kind = "buckling"
+    elif (
+        kset_m == {"static", "modal"}
+        and bool(modes_sorted)
+        and not mapdl_has_disp_out
+        and (last_antype == "modal" or "MODAL" in last_at_up)
+    ):
+        analysis_kind = "modal"
+    else:
+        analysis_kind = _resolve_primary_analysis_kind(mapdl_kinds)
 
     return {
         "schema": SCHEMA_VERSION,

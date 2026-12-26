@@ -3200,11 +3200,18 @@ def test_clearance_evidence_from_solver_ccx_mapdl_ceilings_and_gci(tmp_path, cap
     )
     assert rec_mapdl["status"] == "QUALIFIED"
     assert rec_mapdl["analysis_kind"] == "static"
+    assert rec_mapdl["unit_system"] == "MM-N-tonne-s"
+    assert rec_mapdl["source_nsets"] == {
+        "nset_a": "SHIELD_OUTER",
+        "nset_b": "VESSEL_INNER",
+        "method": "directional",
+        "direction": "+x",
+    }
     assert rec_mapdl["dg_thermal_um"] == 0
     assert rec_mapdl["dg_mech_um"] == 300  # (0.25 - (-0.05)) mm = 0.30 mm = 300 um exact!
     clearance_evidence.validate_working_clearance_fem(rec_mapdl)
 
-    # 5. Combined --thermal-solver + --mech-solver -> thermo_mechanical with both dg_thermal_um & dg_mech_um!
+    # 5. Combined --thermal-solver + --mech-solver -> strictly capped at DIAGNOSTIC per Triad 1.1 §6.3 / F4!
     rec_both = clearance_evidence.extract_clearance_from_solver(
         clearance_id="shield_combined",
         mode="cryo_4K_70K",
@@ -3221,11 +3228,286 @@ def test_clearance_evidence_from_solver_ccx_mapdl_ceilings_and_gci(tmp_path, cap
         revision="Rev B",
         qualified=True,
     )
-    assert rec_both["status"] == "QUALIFIED"
+    assert rec_both["status"] == "DIAGNOSTIC"
+    assert "multi_solver_unattested_secondary_input" in rec_both["triad_envelope"]["open_limitations"]
     assert rec_both["analysis_kind"] == "thermo_mechanical"
     assert rec_both["dg_thermal_um"] == 601
     assert rec_both["dg_mech_um"] == 300_000  # 0.25 + 0.05 in SI-m = 300,000 um!
     clearance_evidence.validate_working_clearance_fem(rec_both)
+
+
+def test_astra_triad11_signoff_f1_to_f6_and_x1_x2_closed(tmp_path, capsys):
+    import json
+
+    cad = "d" * 64
+
+    base_inp = (
+        "*STEP\n*STATIC\n*TEMPERATURE\nNALL, 70.0\n"
+        "*NODE PRINT, NSET=SHIELD_OUTER\nU\n*END STEP\n"
+    )
+    base_dat = (
+        "                        S T E P       1\n"
+        "                                INCREMENT     1\n"
+        " displacements (vx,vy,vz) for set SHIELD_OUTER and time  0.1000000E+01\n"
+        "      1  3.000000E-04  0.000000E+00  0.000000E+00\n"
+        "      2  4.000000E-04  0.000000E+00  0.000000E+00\n"
+        " displacements (vx,vy,vz) for set VESSEL_INNER and time  0.1000000E+01\n"
+        "     10 -1.000000E-04  0.000000E+00  0.000000E+00\n"
+    )
+
+    def _mk_ccx(stem: str, inp_txt: str | None, dat_txt: str, sta_txt: str | None = None):
+        dp = tmp_path / f"{stem}.dat"
+        dp.write_text(dat_txt, encoding="utf-8")
+        (tmp_path / f"{stem}.log").write_text(" Job finished\n", encoding="utf-8")
+        if inp_txt is not None:
+            (tmp_path / f"{stem}.inp").write_text(inp_txt, encoding="utf-8")
+        if sta_txt is not None:
+            (tmp_path / f"{stem}.sta").write_text(sta_txt, encoding="utf-8")
+        return dp
+
+    # --- F1: stale final step (.dat / .sta / MAPDL .out) & non-silent Fortran overflow truncation ---
+    # 1a. ccxLate: step 2 prints only RF -> stale step 1 U MUST raise ValueError.
+    late_dat = _mk_ccx(
+        "f1_ccx_late",
+        base_inp,
+        base_dat
+        + "                        S T E P       2\n"
+        + "                                INCREMENT     1\n"
+        + " total force (fx,fy,fz) for set VESSEL_BASE and time  0.2000000E+01\n"
+        + "    3.0  0.0  0.0\n",
+    )
+    with pytest.raises(ValueError, match="Stale CalculiX"):
+        clearance_evidence.extract_clearance_from_solver(
+            clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+            nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=late_dat,
+            cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+            u_num_um=5, revision="Rev B", qualified=True,
+        )
+
+    # 1b. finalMissing: .sta shows step 2 converged, .dat only printed U at step 1 -> ValueError.
+    sta_2steps = (
+        "SUMMARY OF JOB INFORMATION\n"
+        "  STEP  INC  ATT  ITRS  TOT TIME  STEP TIME  INC TIME\n"
+        "     1    1    1     1  1.000000   1.000000  1.000000\n"
+        "     2    1    1     1  2.000000   1.000000  1.000000\n"
+    )
+    missing_dat = _mk_ccx("f1_final_missing", base_inp, base_dat, sta_txt=sta_2steps)
+    with pytest.raises(ValueError, match="sibling .sta"):
+        clearance_evidence.extract_clearance_from_solver(
+            clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+            nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=missing_dat,
+            cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+            u_num_um=5, revision="Rev B", qualified=True,
+        )
+
+    # 1c. finalFull: step 2 prints BOTH U sets matching .sta -> QUALIFIED using step 2 closure (1200 um)!
+    full_dat = _mk_ccx(
+        "f1_final_full",
+        base_inp,
+        base_dat
+        + "                        S T E P       2\n"
+        + "                                INCREMENT     1\n"
+        + " displacements (vx,vy,vz) for set SHIELD_OUTER and time  0.2000000E+01\n"
+        + "      1  1.000000E-03  0.000000E+00  0.000000E+00\n"
+        + " displacements (vx,vy,vz) for set VESSEL_INNER and time  0.2000000E+01\n"
+        + "     10 -2.000000E-04  0.000000E+00  0.000000E+00\n",
+        sta_txt=sta_2steps,
+    )
+    rec_full = clearance_evidence.extract_clearance_from_solver(
+        clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+        nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=full_dat,
+        cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+        u_num_um=5, revision="Rev B", qualified=True,
+    )
+    assert rec_full["status"] == "QUALIFIED" and rec_full["dg_thermal_um"] == 1200
+
+    # 1d. ccxPartial: Fortran '*****' node overflow inside U block MUST raise ValueError (never silently truncate!).
+    partial_dat = _mk_ccx(
+        "f1_ccx_partial",
+        base_inp,
+        base_dat.replace("      2  4.000000E-04", "  *****  3.000000E-03"),
+    )
+    with pytest.raises(ValueError, match="Malformed or truncated"):
+        clearance_evidence.extract_clearance_from_solver(
+            clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+            nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=partial_dat,
+            cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+            u_num_um=5, revision="Rev B", qualified=True,
+        )
+
+    # 1e. lateMAPDL: LOAD STEP=2 after step 1 PRINT U without new U tables -> ValueError.
+    late_mapdl = tmp_path / "f1_late_mapdl.out"
+    late_mapdl.write_text(
+        "ANTYPE,STATIC\n"
+        " LOAD STEP=1 SUBSTEP=1 TIME=1.0\n"
+        " CMSEL,S,SHIELD_OUTER\n PRINT U NODAL SOLUTION\n NODE UX UY UZ\n 1 1e-4 0 0\n MAXIMUM ABSOLUTE VALUES\n"
+        " CMSEL,S,VESSEL_INNER\n PRNSOL,U\n NODE UX UY UZ\n 2 -1e-4 0 0\n MAXIMUM ABSOLUTE VALUES\n"
+        " LOAD STEP=2 SUBSTEP=1 TIME=2.0\nRUN COMPLETED\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Stale MAPDL"):
+        clearance_evidence.extract_clearance_from_solver(
+            clearance_id="c1", mode="mech", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+            nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=late_mapdl,
+            cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+            u_num_um=5, revision="Rev B", qualified=True,
+        )
+
+    # --- F2: forbid identical nset_a/nset_b (case-insensitive) & strict source_nsets schema ---
+    good_dat = _mk_ccx("f2_good", base_inp, base_dat)
+    for na, nb in (("VESSEL_INNER", "VESSEL_INNER"), ("vessel_inner", "VESSEL_INNER")):
+        with pytest.raises(ValueError, match="distinct node sets"):
+            clearance_evidence.extract_clearance_from_solver(
+                clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+                nset_a=na, nset_b=nb, solver_path=good_dat,
+                cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+                u_num_um=5, revision="Rev B", qualified=True,
+            )
+
+    for bad_sn in (
+        {"nset_a": "A", "nset_b": "a", "method": "radial_xy"},
+        {"nset_a": "A", "nset_b": "B", "method": "directional(x)"},
+        {"nset_a": "A", "nset_b": "B", "method": "radial_xy", "direction": "+x"},
+        {"nset_a": "A", "nset_b": "B", "method": "directional", "extra": "bad"},
+    ):
+        with pytest.raises(ValueError):
+            clearance_evidence._validate_source_nsets(bad_sn)
+
+    # --- F3: canonical unit_system + manifest & GCI cross-check ---
+    man_si = tmp_path / "f3_manifest_si.json"
+    man_si.write_text(json.dumps({
+        "step_sha256": cad,
+        "dat_sha256": clearance_evidence._sha256_file(good_dat),
+        "inp_sha256": clearance_evidence._sha256_file(good_dat.with_suffix(".inp")),
+        "unit_system": "SI-m",
+    }), encoding="utf-8")
+    # Alias SI_m_kg_s == SI-m passes and emits canonical "SI-m".
+    rec_alias = clearance_evidence.extract_clearance_from_solver(
+        clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+        nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=good_dat,
+        mesh_manifest_path=man_si, unit_system="SI_m_kg_s", closure_mode="directional", axis="x",
+        u_num_um=5, revision="Rev B", qualified=True,
+    )
+    assert rec_alias["status"] == "QUALIFIED" and rec_alias["unit_system"] == "SI-m"
+    # Mismatch MM-N-tonne-s vs manifest SI-m MUST raise ValueError!
+    with pytest.raises(ValueError, match="unit_system mismatch"):
+        clearance_evidence.extract_clearance_from_solver(
+            clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+            nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=good_dat,
+            mesh_manifest_path=man_si, unit_system="MM-N-tonne-s", closure_mode="directional", axis="x",
+            u_num_um=5, revision="Rev B", qualified=True,
+        )
+
+    # --- F4: --solver-b multi-file path strictly capped at DIAGNOSTIC ---
+    rec_sb = clearance_evidence.extract_clearance_from_solver(
+        clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+        nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=good_dat,
+        solver_b_path=good_dat, cad_sha256=cad, unit_system="SI-m",
+        closure_mode="directional", axis="x", u_num_um=5, revision="Rev B", qualified=True,
+    )
+    assert rec_sb["status"] == "DIAGNOSTIC"
+    assert "multi_solver_unattested_secondary_input" in rec_sb["triad_envelope"]["open_limitations"]
+
+    # --- F5 & F6: strict GCI report validation & lossless Decimal ceiling ---
+    rc_g = gci.main([
+        "1.0", "0.000600", "2.0", "0.000620", "4.0", "0.000700",
+        "--formal-order", "2.0", "--abs-tol", "0.0002",
+        "--mode", "cryo", "--revision", "Rev B", "--cad-sha256", cad, "--json",
+    ])
+    assert rc_g == 0
+    gci_base = json.loads(capsys.readouterr().out)
+
+    # F6: 0.000003000000000000000000001 m -> exact ceiling 4 um (NOT 3 um!)
+    gci_dec_p = tmp_path / "f6_decimal.json"
+    gci_dec_txt = json.dumps(gci_base).replace(
+        str(gci_base["gci_fine_abs"]), "0.000003000000000000000000001"
+    )
+    gci_dec_p.write_text(gci_dec_txt, encoding="utf-8")
+    rec_f6 = clearance_evidence.extract_clearance_from_solver(
+        clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+        nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=good_dat,
+        cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+        gci_report_path=gci_dec_p, revision="Rev B", qualified=True,
+    )
+    assert rec_f6["status"] == "QUALIFIED" and rec_f6["u_num_um"] == 4
+
+    # F5: conflict (FAIL + valid=False with PASS envelope), bare (no envelope), wrong rev/mode -> DIAGNOSTIC!
+    for tag, mod in (
+        ("conflict", lambda d: d.update(status="FAIL", canonical_status="FAIL", valid=False)),
+        ("bare", lambda d: (d.clear(), d.update(status="PASS", gci_fine_abs=1e-5))),
+        ("wrong_rev", lambda d: d["triad_envelope"].update(revision="Rev A")),
+        ("wrong_mode", lambda d: d["triad_envelope"].update(modes_checked=["other_mode"])),
+    ):
+        g_copy = json.loads(json.dumps(gci_base))
+        mod(g_copy)
+        gp = tmp_path / f"f5_{tag}.json"
+        gp.write_text(json.dumps(g_copy), encoding="utf-8")
+        rec_f5 = clearance_evidence.extract_clearance_from_solver(
+            clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+            nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=good_dat,
+            cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+            gci_report_path=gp, revision="Rev B", qualified=True,
+        )
+        assert rec_f5["status"] == "DIAGNOSTIC", f"F5 {tag} should be DIAGNOSTIC, got {rec_f5}"
+
+    # F5: NaN in GCI JSON raises ValueError!
+    gp_nan = tmp_path / "f5_nan.json"
+    gp_nan.write_text('{"status":"PASS","gci_fine_abs":NaN}', encoding="utf-8")
+    with pytest.raises(ValueError, match="Non-finite"):
+        clearance_evidence.extract_clearance_from_solver(
+            clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+            nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=good_dat,
+            cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+            gci_report_path=gp_nan, revision="Rev B", qualified=True,
+        )
+
+    # --- X1: CalculiX non-spaced banners, no-inp bare U -> unknown, heatStatic & freqStatic -> unknown ---
+    for stem, inp_txt, dat_txt in (
+        ("x1_ccx_header", base_inp, " EIGENVALUE OUTPUT\n" + base_dat),
+        ("x1_ccx_bucket", base_inp, " BUCKLING FACTOR OUTPUT\n" + base_dat),
+        ("x1_ccx_nokind", None, base_dat),
+        ("x1_ccx_comment_only", "** *STATIC\n", base_dat),
+        ("x1_heat_static", "*STEP\n*HEAT TRANSFER\n*END STEP\n*STEP\n*STATIC\n*END STEP\n", base_dat),
+        ("x1_freq_static", "*STEP\n*STATIC\n*END STEP\n*STEP\n*FREQUENCY\n5\n*END STEP\n", base_dat),
+    ):
+        dp = _mk_ccx(stem, inp_txt, dat_txt)
+        ev = extract_solver.extract_solver_evidence(dp)
+        assert ev["analysis_kind"] == "unknown", f"X1 {stem}: expected unknown, got {ev['analysis_kind']} ({ev['analysis_kinds']})"
+
+    # --- X2: MAPDL comment stripping before ANTYPE, standalone MODAL ANALYSIS, numeric ANTYPE conflicts ---
+    def _mk_mapdl(stem: str, hdr: str) -> Path:
+        p = tmp_path / f"{stem}.out"
+        p.write_text(
+            f"{hdr}\n"
+            " LOAD STEP=1 SUBSTEP=1 TIME=1.0\n"
+            " CMSEL,S,SHIELD_OUTER\n PRINT U NODAL SOLUTION\n NODE UX UY UZ\n 1 3e-6 0 0\n MAXIMUM ABSOLUTE VALUES\n"
+            " CMSEL,S,VESSEL_INNER\n PRNSOL,U\n NODE UX UY UZ\n 2 -1e-6 0 0\n MAXIMUM ABSOLUTE VALUES\n"
+            "RUN COMPLETED\n",
+            encoding="utf-8",
+        )
+        return p
+
+    for stem, hdr, expected in (
+        ("x2_comment_modal", "! ANTYPE,MODAL\nANTYPE,STATIC", "static"),
+        ("x2_comment_buckle", "! ANTYPE,BUCKLE\nANTYPE,STATIC", "static"),
+        ("x2_tunif_tm", "ANTYPE,STATIC\nTUNIF,70", "thermo_mechanical"),
+        ("x2_bf_temp_tm", "ANTYPE,STATIC\nBF,ALL,TEMP,70", "thermo_mechanical"),
+        ("x2_modal_banner_u", "MODAL ANALYSIS", "unknown"),
+        ("x2_antype_static_modal", "ANTYPE,STATIC\nANTYPE,MODAL", "unknown"),
+        ("x2_antype_2_static", "ANTYPE,2\nANTYPE,STATIC", "unknown"),
+        ("x2_antype_static_2", "ANTYPE,STATIC\nANTYPE,2", "unknown"),
+    ):
+        mp = _mk_mapdl(stem, hdr)
+        ev_m = extract_solver.extract_solver_evidence(mp, solver="mapdl")
+        assert ev_m["analysis_kind"] == expected, f"X2 {stem}: expected {expected}, got {ev_m['analysis_kind']} ({ev_m['analysis_kinds']})"
+        if expected == "unknown":
+            rec_m = clearance_evidence.extract_clearance_from_solver(
+                clearance_id="c1", mode="mech", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+                nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=mp,
+                cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+                u_num_um=5, revision="Rev B", qualified=True,
+            )
+            assert rec_m["status"] == "DIAGNOSTIC" and rec_m["analysis_kind"] == "unknown"
 
 
 if __name__ == "__main__":

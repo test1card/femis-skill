@@ -87,7 +87,20 @@ REQUIRED_TOP_LEVEL_KEYS = frozenset({
     "triad_envelope",
 })
 
-ALLOWED_TOP_LEVEL_KEYS = REQUIRED_TOP_LEVEL_KEYS | frozenset({"source_nsets"})
+ALLOWED_TOP_LEVEL_KEYS = REQUIRED_TOP_LEVEL_KEYS | frozenset({"source_nsets", "unit_system"})
+
+CANONICAL_UNIT_SYSTEMS = ("SI-m", "MM-N-tonne-s", "MM-N-kg-ms")
+
+_UNIT_SYSTEM_ALIASES: dict[str, str] = {
+    "SI-m": "SI-m",
+    "SI_m_kg_s": "SI-m",
+    "mm-t-s": "MM-N-tonne-s",
+    "MM-N-tonne-s": "MM-N-tonne-s",
+    "MM_N_tonne_s": "MM-N-tonne-s",
+    "mm-kg-ms": "MM-N-kg-ms",
+    "MM-N-kg-ms": "MM-N-kg-ms",
+    "MM_N_kg_ms": "MM-N-kg-ms",
+}
 
 _LENGTH_TO_UM: dict[str, Fraction] = {
     "SI-m": Fraction(1_000_000),
@@ -104,6 +117,22 @@ _CCX_STEP_RE = re.compile(r"^\s*S\s+T\s+E\s+P\s+(\d+)\s*$")
 _CCX_INC_RE = re.compile(r"^\s*INCREMENT\s+(\d+)\s*$")
 _CCX_DISP_HDR_RE = re.compile(
     r"^\s*displacements\s*\(\s*vx\s*,\s*vy\s*,\s*vz\s*\)\s+for\s+set\s+(\S+)\s+and\s+time\s+(\S+)",
+    re.IGNORECASE,
+)
+_CCX_ANY_OUTPUT_HDR_RE = re.compile(
+    r"^\s*(?:displacements|stresses|strains|forces|total\s+force|total\s+heat\s+generation|"
+    r"temperatures|heat\s+flux|internal\s+energy|contact|surface\s+traction|relative\s+contact|"
+    r"mass\s+flow|section\s+forces|mean\s+rotation|moment)\b.*?\bfor\s+set\s+\S+\s+and\s+time\s+(\S+)",
+    re.IGNORECASE,
+)
+_CCX_NON_NODAL_SECTION_RE = re.compile(
+    r"^\s*(?:S\s+T\s+E\s+P\s+\d+|INCREMENT\s+\d+|"
+    r"displacements\s*\(|stresses\s*\(|strains\s*\(|forces\s*\(|total\s+force\s*\(|"
+    r"total\s+heat\s+generation\b|temperatures\s*\(|heat\s+flux\b|internal\s+energy\b|"
+    r"contact\b|surface\s+traction\b|relative\s+contact\b|mass\s+flow\b|section\s+forces\b|"
+    r"mean\s+rotation\b|moment\s*\(|E\s*I\s*G\s*E\s*N\s*V\s*A\s*L\s*U\s*E|"
+    r"B\s*U\s*C\s*K\s*L\s*I\s*N\s*G|T\s*O\s*T\s*A\s*L\s+E\s*F\s*F\s*E\s*C\s*T\s*I\s*V\s*E|"
+    r"P\s*A\s*R\s*T\s*I\s*C\s*I\s*P\s*A\s*T\s*I\s*O\s*N|E\s*F\s*F\s*E\s*C\s*T\s*I\s*V\s*E\s+M\s*O\s*D\s*A\s*L)",
     re.IGNORECASE,
 )
 _MAPDL_CMSEL_RE = re.compile(
@@ -187,18 +216,49 @@ def _validate_part_pair(
     return ga, gb
 
 
+def _canonicalize_unit_system(val: object, name: str, *, strict_canonical: bool = False) -> str:
+    if not isinstance(val, str) or not val.strip():
+        raise ValueError(f"{name} must be a non-empty string, got {val!r}")
+    if val != val.strip():
+        raise ValueError(f"{name} must not have leading/trailing whitespace: {val!r}")
+    if strict_canonical:
+        if val not in CANONICAL_UNIT_SYSTEMS:
+            raise ValueError(f"{name} must be one of {CANONICAL_UNIT_SYSTEMS}, got {val!r}")
+        return val
+    canon = _UNIT_SYSTEM_ALIASES.get(val)
+    if canon is None:
+        raise ValueError(
+            f"unsupported {name} {val!r}; expected one of {sorted(_UNIT_SYSTEM_ALIASES.keys())}"
+        )
+    return canon
+
+
 def _validate_source_nsets(source_nsets: object) -> dict[str, str]:
     if not isinstance(source_nsets, Mapping):
-        raise ValueError("source_nsets must be a mapping with keys {'nset_a', 'nset_b', 'method'}")
-    expected = {"nset_a", "nset_b", "method"}
-    if set(source_nsets.keys()) != expected:
-        raise ValueError(f"source_nsets keys must be exactly {sorted(expected)}, got {sorted(source_nsets.keys())}")
+        raise ValueError("source_nsets must be a mapping with keys {'nset_a', 'nset_b', 'method'} (optional 'direction')")
+    keys = set(source_nsets.keys())
+    base_keys = {"nset_a", "nset_b", "method"}
+    dir_keys = {"nset_a", "nset_b", "method", "direction"}
+    if keys not in (base_keys, dir_keys):
+        raise ValueError(
+            f"source_nsets keys must be exactly {sorted(base_keys)} or {sorted(dir_keys)}, got {sorted(keys)}"
+        )
     out: dict[str, str] = {}
-    for k in ("nset_a", "nset_b", "method"):
+    for k in sorted(keys):
         v = source_nsets[k]
         if not isinstance(v, str) or not v.strip() or v != v.strip():
             raise ValueError(f"source_nsets[{k!r}] must be a non-empty trimmed string, got {v!r}")
         out[k] = v
+    if out["nset_a"].upper() == out["nset_b"].upper():
+        raise ValueError(
+            f"source_nsets.nset_a ({out['nset_a']!r}) and nset_b ({out['nset_b']!r}) must be distinct node sets"
+        )
+    if out["method"] not in ALLOWED_CLOSURE_MODES:
+        raise ValueError(
+            f"source_nsets.method must be one of {ALLOWED_CLOSURE_MODES}, got {out['method']!r}"
+        )
+    if "direction" in out and out["method"] != "directional":
+        raise ValueError("source_nsets.direction is only valid when source_nsets.method == 'directional'")
     return out
 
 
@@ -263,6 +323,7 @@ def build_working_clearance_fem(
     load_drift_contaminated: bool = False,
     extra_limitations: Sequence[str] = (),
     source_nsets: Mapping[str, str] | None = None,
+    unit_system: str | None = None,
 ) -> dict[str, Any]:
     """Build and validate a Triad 1.1 `working_clearance_fem.v1` JSON payload."""
     cid = _require_nonempty_str(clearance_id, "clearance_id")
@@ -284,6 +345,11 @@ def build_working_clearance_fem(
         )
     prov = _validate_provenance(provenance, allow_none=True)
     validated_nsets = _validate_source_nsets(source_nsets) if source_nsets is not None else None
+    canon_unit_system = (
+        _canonicalize_unit_system(unit_system, "unit_system", strict_canonical=False)
+        if unit_system is not None
+        else None
+    )
     if not isinstance(qualified, bool):
         raise ValueError("qualified must be a bool")
     if not isinstance(load_drift_contaminated, bool):
@@ -386,6 +452,8 @@ def build_working_clearance_fem(
     }
     if validated_nsets is not None:
         out["source_nsets"] = validated_nsets
+    if canon_unit_system is not None:
+        out["unit_system"] = canon_unit_system
     return out
 
 
@@ -436,6 +504,8 @@ def validate_working_clearance_fem(record: Mapping[str, Any]) -> None:
     prov = _validate_provenance(record.get("provenance"), allow_none=False)
     if "source_nsets" in record:
         _validate_source_nsets(record["source_nsets"])
+    if "unit_system" in record:
+        _canonicalize_unit_system(record["unit_system"], "unit_system", strict_canonical=True)
     status = record.get("status")
     if status not in ("DIAGNOSTIC", "QUALIFIED"):
         raise ValueError(f"status must be 'DIAGNOSTIC' or 'QUALIFIED', got {status!r}")
@@ -572,9 +642,17 @@ def _parse_exact_decimal_fraction(tok: str) -> Fraction | None:
 
 
 def _parse_ccx_displacements(dat_path: Path) -> dict[str, list[tuple[Fraction, Fraction, Fraction]]]:
-    """Parse final-snapshot nodal displacements per set from a CalculiX .dat file."""
+    """Parse final-snapshot nodal displacements per set from a CalculiX .dat file.
+
+    F1 hardening:
+    - Never silently truncate a displacement block on a malformed/corrupted nodal line (e.g. Fortran '*****').
+    - Verify the final displacement snapshot matches BOTH the latest step/increment/time seen anywhere
+      in the .dat file AND the final converged (step, increment) in the sibling .sta file (when present).
+    """
     step = 0
     inc = 0
+    latest_step_inc: tuple[int, int] = (0, 0)
+    latest_output_key: tuple[int, int, str] | None = None
     blocks: list[dict[str, Any]] = []
     cur: dict[str, Any] | None = None
 
@@ -584,11 +662,16 @@ def _parse_ccx_displacements(dat_path: Path) -> dict[str, list[tuple[Fraction, F
             m_st = _CCX_STEP_RE.match(raw)
             if m_st:
                 step = int(m_st.group(1))
+                inc = 0
+                if (step, inc) > latest_step_inc:
+                    latest_step_inc = (step, inc)
                 cur = None
                 continue
             m_in = _CCX_INC_RE.match(raw)
             if m_in:
                 inc = int(m_in.group(1))
+                if (step, inc) > latest_step_inc:
+                    latest_step_inc = (step, inc)
                 cur = None
                 continue
             m_dh = _CCX_DISP_HDR_RE.match(raw)
@@ -598,6 +681,7 @@ def _parse_ccx_displacements(dat_path: Path) -> dict[str, list[tuple[Fraction, F
                     raise ValueError(
                         f"Malformed/non-finite timestamp in CalculiX displacement header at {dat_path.name}:{lineno}"
                     )
+                latest_output_key = (step, inc, tm_pair[1])
                 cur = {
                     "step": step,
                     "increment": inc,
@@ -608,6 +692,19 @@ def _parse_ccx_displacements(dat_path: Path) -> dict[str, list[tuple[Fraction, F
                 }
                 blocks.append(cur)
                 continue
+
+            m_any = _CCX_ANY_OUTPUT_HDR_RE.match(raw)
+            if m_any:
+                tm_pair_any = extract_solver._try_parse_exact_time(m_any.group(1))
+                if tm_pair_any is not None:
+                    latest_output_key = (step, inc, tm_pair_any[1])
+                cur = None
+                continue
+
+            if _CCX_NON_NODAL_SECTION_RE.match(raw):
+                cur = None
+                continue
+
             if cur is None:
                 continue
             if not s:
@@ -623,17 +720,41 @@ def _parse_ccx_displacements(dat_path: Path) -> dict[str, list[tuple[Fraction, F
                     )
                 cur["nodes"].append((vx, vy, vz))
             else:
-                # Non-nodal line ends the current displacement block (or catches NaN on a node line).
-                if parts and parts[0].isdigit():
-                    raise ValueError(
-                        f"Malformed displacement row at {dat_path.name}:{lineno}: {s!r}"
-                    )
-                cur = None
+                # F1: NEVER silently truncate a CalculiX displacement block on corrupted rows (e.g. '*****')!
+                raise ValueError(
+                    f"Malformed or truncated CalculiX displacement row in set {cur['set']!r} "
+                    f"at {dat_path.name}:{lineno}: {s!r}"
+                )
 
     if not blocks:
         raise ValueError(f"No displacement blocks found in CalculiX output: {dat_path}")
 
     final_key = (blocks[-1]["step"], blocks[-1]["increment"], blocks[-1]["time_key"])
+    final_step_inc = (blocks[-1]["step"], blocks[-1]["increment"])
+
+    if latest_step_inc > final_step_inc:
+        raise ValueError(
+            f"Stale CalculiX displacement snapshot {final_step_inc}: later step/increment "
+            f"{latest_step_inc} in {dat_path.name} has no displacement table"
+        )
+    if latest_output_key is not None and latest_output_key != final_key:
+        raise ValueError(
+            f"Stale CalculiX displacement snapshot {final_key}: later output header "
+            f"{latest_output_key} in {dat_path.name} has no displacement table"
+        )
+
+    sta_path = dat_path.with_suffix(".sta")
+    if sta_path.is_file():
+        sta_info = extract_solver._parse_ccx_sta(sta_path)
+        sta_incs = sta_info.get("increments") or []
+        if sta_incs:
+            sta_last = (int(sta_incs[-1]["step"]), int(sta_incs[-1]["increment"]))
+            if final_step_inc != sta_last:
+                raise ValueError(
+                    f"Stale CalculiX displacement snapshot {final_step_inc}: sibling .sta final "
+                    f"converged (step, increment) is {sta_last} without matching U output"
+                )
+
     scoped = [b for b in blocks if (b["step"], b["increment"], b["time_key"]) == final_key]
     by_set: dict[str, list[tuple[Fraction, Fraction, Fraction]]] = {}
     for b in scoped:
@@ -649,7 +770,12 @@ def _parse_ccx_displacements(dat_path: Path) -> dict[str, list[tuple[Fraction, F
 
 
 def _parse_mapdl_displacements(out_path: Path) -> dict[str, list[tuple[Fraction, Fraction, Fraction]]]:
-    """Parse final-snapshot nodal displacements (`PRINT U` / `PRNSOL,U`) from a MAPDL .out file."""
+    """Parse final-snapshot nodal displacements (`PRINT U` / `PRNSOL,U`) from a MAPDL .out file.
+
+    F1 hardening:
+    - Never silently truncate on Fortran overflow / corrupted nodal lines inside a displacement table.
+    - Verify the final load step/substep/time in .out actually has displacement tables (reject stale U).
+    """
     cur_step: int | None = None
     cur_substep: int | None = None
     cur_time_key: str | None = None
@@ -667,6 +793,8 @@ def _parse_mapdl_displacements(out_path: Path) -> dict[str, list[tuple[Fraction,
                 tag = m_cm.group(1) or m_cm.group(2) or m_cm.group(3)
                 if tag:
                     cur_tag = tag.strip()
+                in_table = False
+                cur_blk = None
 
             m_step = extract_solver._MAPDL_STEP_SUBSTEP_RE.search(raw)
             m_sub_only = extract_solver._MAPDL_SUBSTEP_ONLY_RE.search(raw) if not m_step else None
@@ -686,6 +814,8 @@ def _parse_mapdl_displacements(out_path: Path) -> dict[str, list[tuple[Fraction,
                     if tp is None:
                         raise ValueError(f"Malformed MAPDL TIME at {out_path.name}:{lineno}")
                     cur_time_key = tp[1]
+                in_table = False
+                cur_blk = None
             elif m_sub_only:
                 cur_substep = int(m_sub_only.group(1))
                 if m_time:
@@ -693,6 +823,8 @@ def _parse_mapdl_displacements(out_path: Path) -> dict[str, list[tuple[Fraction,
                     if tp is None:
                         raise ValueError(f"Malformed MAPDL TIME at {out_path.name}:{lineno}")
                     cur_time_key = tp[1]
+                in_table = False
+                cur_blk = None
             elif m_time:
                 tp = extract_solver._try_parse_exact_time(m_time.group(1))
                 if tp is None:
@@ -722,10 +854,6 @@ def _parse_mapdl_displacements(out_path: Path) -> dict[str, list[tuple[Fraction,
                 if not s:
                     continue
                 up = s.upper()
-                if up.startswith(("MAXIMUM", "MINIMUM", "VALUE", "PRINT ", "*****")):
-                    in_table = False
-                    cur_blk = None
-                    continue
                 parts = s.split()
                 if len(parts) >= 4 and parts[0].isdigit():
                     vx = _parse_exact_decimal_fraction(parts[1])
@@ -736,16 +864,36 @@ def _parse_mapdl_displacements(out_path: Path) -> dict[str, list[tuple[Fraction,
                             f"Malformed or non-finite MAPDL displacement at {out_path.name}:{lineno}: {s!r}"
                         )
                     cur_blk["nodes"].append((vx, vy, vz))
-                else:
-                    if parts and parts[0].isdigit():
-                        raise ValueError(f"Malformed MAPDL displacement row at {out_path.name}:{lineno}: {s!r}")
+                elif parts and set(parts[0]) == {"*"} and len(parts) >= 4 and any(
+                    _parse_exact_decimal_fraction(tok) is not None for tok in parts[1:4]
+                ):
+                    raise ValueError(
+                        f"Corrupted/overflowed MAPDL displacement row at {out_path.name}:{lineno}: {s!r}"
+                    )
+                elif up.startswith((
+                    "MAXIMUM", "MINIMUM", "VALUE", "PRINT ", "PRNSOL", "CMSEL",
+                    "RUN COMPLETED", "FINISH", "/EXIT", "NUMBER OF ", "*****",
+                )):
                     in_table = False
                     cur_blk = None
+                    continue
+                else:
+                    raise ValueError(
+                        f"Malformed MAPDL displacement row in set {cur_blk['set']!r} "
+                        f"at {out_path.name}:{lineno}: {s!r}"
+                    )
 
     if not blocks:
         raise ValueError(f"No MAPDL displacement blocks (`PRINT U` / `PRNSOL,U`) found in: {out_path}")
 
     final_key = (blocks[-1]["step"], blocks[-1]["increment"], blocks[-1]["time_key"])
+    latest_epoch = (cur_step, cur_substep, cur_time_key)
+    if latest_epoch != final_key:
+        raise ValueError(
+            f"Stale MAPDL displacement snapshot {final_key}: final load step/substep/time "
+            f"{latest_epoch} in {out_path.name} has no displacement table"
+        )
+
     scoped = [b for b in blocks if (b["step"], b["increment"], b["time_key"]) == final_key]
     by_set: dict[str, list[tuple[Fraction, Fraction, Fraction]]] = {}
     for b in scoped:
@@ -896,6 +1044,11 @@ def _extract_single_solver_closure(
     ak = str(ev["analysis_kind"])
     aks = list(ev["analysis_kinds"])
 
+    if solver_b_path is None and nset_a.strip().upper() == nset_b.strip().upper():
+        raise ValueError(
+            f"nset_a ({nset_a!r}) and nset_b ({nset_b!r}) must refer to distinct node sets in single-file extraction"
+        )
+
     if chosen == "ccx":
         by_set = _parse_ccx_displacements(solver_path)
         actual_a, nodes_a = _lookup_nset(by_set, nset_a, solver_path.name)
@@ -904,6 +1057,10 @@ def _extract_single_solver_closure(
             actual_b, nodes_b = _lookup_nset(by_set_b, nset_b, solver_b_path.name)
         else:
             actual_b, nodes_b = _lookup_nset(by_set, nset_b, solver_path.name)
+            if actual_a.strip().upper() == actual_b.strip().upper():
+                raise ValueError(
+                    f"Resolved nset_a ({actual_a!r}) and nset_b ({actual_b!r}) refer to the same node set"
+                )
     elif chosen == "mapdl":
         by_set_a = _parse_mapdl_displacements(solver_path)
         actual_a, nodes_a = _lookup_nset(by_set_a, nset_a, solver_path.name)
@@ -912,6 +1069,10 @@ def _extract_single_solver_closure(
             actual_b, nodes_b = _lookup_nset(by_set_b, nset_b, solver_b_path.name)
         else:
             actual_b, nodes_b = _lookup_nset(by_set_a, nset_b, solver_path.name)
+            if actual_a.strip().upper() == actual_b.strip().upper():
+                raise ValueError(
+                    f"Resolved nset_a ({actual_a!r}) and nset_b ({actual_b!r}) refer to the same node set"
+                )
     else:
         raise ValueError(f"Unsupported solver kind {chosen!r} for {solver_path}")
 
@@ -926,44 +1087,117 @@ def _extract_single_solver_closure(
     return closure_um, ak, aks, actual_a, actual_b, ev
 
 
+def _reject_nonfinite_json_constant(tok: str) -> Any:
+    raise ValueError(f"Non-finite JSON constant {tok!r} in GCI report")
+
+
 def _load_gci_uncertainty_um(
     gci_report_path: Path,
     length_to_um: Fraction,
     *,
     expected_cad_sha256: str | None = None,
+    expected_mode: str | None = None,
+    expected_revision: str | None = None,
+    expected_unit_system: str | None = None,
 ) -> tuple[int, bool, str | None]:
-    """Read `gci.py --json` report and return `(u_num_um, gci_passed, blocker_reason)`."""
+    """Read `gci.py --json` report with lossless Decimal parsing and strict F5/F6 verification.
+
+    Returns `(u_num_um, gci_passed, blocker_reason)`.
+    """
     if not gci_report_path.is_file():
         raise FileNotFoundError(f"GCI report file not found: {gci_report_path}")
-    data = json.loads(gci_report_path.read_text(encoding="utf-8"))
+    # F6: parse_float=Decimal prevents IEEE-754 rounding loss before exact Fraction ceiling!
+    data = json.loads(
+        gci_report_path.read_text(encoding="utf-8"),
+        parse_float=Decimal,
+        parse_constant=_reject_nonfinite_json_constant,
+    )
     if not isinstance(data, Mapping):
         raise ValueError("GCI report JSON must be an object")
-    env = data.get("triad_envelope")
-    if isinstance(env, Mapping):
-        if env.get("tool") != units_check.TOOL_NAME or env.get("check_type") != "gci_convergence":
-            raise ValueError(
-                f"GCI report triad_envelope has invalid tool/check_type: "
-                f"{env.get('tool')!r}/{env.get('check_type')!r}"
-            )
-        env_cad = env.get("cad_sha256")
-        if env_cad is not None and expected_cad_sha256 is not None:
-            norm_env_cad = units_check.validate_sha256(str(env_cad), "gci_report.cad_sha256")
-            if norm_env_cad != expected_cad_sha256:
-                raise ValueError(
-                    f"GCI report cad_sha256 ({norm_env_cad[:12]}...) mismatches expected cad_sha256 ({expected_cad_sha256[:12]}...)"
-                )
-        gci_status = str(env.get("status", ""))
-    else:
-        gci_status = str(data.get("canonical_status") or data.get("status") or "")
+
     raw_abs = data.get("gci_fine_abs")
-    if raw_abs is None or isinstance(raw_abs, bool) or not isinstance(raw_abs, (int, float)):
-        return 0, False, f"gci_report missing finite numeric gci_fine_abs (status={gci_status!r})"
-    if not math.isfinite(float(raw_abs)) or float(raw_abs) < 0.0:
+    if raw_abs is None or isinstance(raw_abs, bool) or not isinstance(raw_abs, (int, Decimal)):
+        return 0, False, f"gci_report missing finite numeric gci_fine_abs (got {raw_abs!r})"
+    dec_abs = Decimal(raw_abs) if isinstance(raw_abs, int) else raw_abs
+    if not dec_abs.is_finite() or dec_abs < 0:
         return 0, False, f"gci_report has invalid gci_fine_abs={raw_abs!r}"
-    u_frac = Fraction(Decimal(str(raw_abs))) * length_to_um
+    u_frac = Fraction(dec_abs) * length_to_um
     u_um = _ceil_fraction(u_frac)
-    if gci_status != "PASS":
-        return u_um, False, f"gci_report status is {gci_status!r} (must be 'PASS' for QUALIFIED)"
+
+    # F3: if GCI report declares unit_system, verify exact canonical agreement with expected_unit_system.
+    env = data.get("triad_envelope")
+    gci_us_raw = data.get("unit_system") or data.get("unitSystem")
+    if gci_us_raw is None and isinstance(env, Mapping):
+        gci_us_raw = env.get("unit_system") or env.get("unitSystem")
+    if gci_us_raw is not None:
+        gci_us = _canonicalize_unit_system(gci_us_raw, "gci_report.unit_system")
+        if expected_unit_system is not None and gci_us != expected_unit_system:
+            raise ValueError(
+                f"GCI report unit_system ({gci_us!r}) mismatches expected unit_system ({expected_unit_system!r})"
+            )
+
+    # F5: QUALIFIED requires a complete, valid triad_envelope.v1 (bare JSON stays DIAGNOSTIC).
+    if not isinstance(env, Mapping):
+        return u_um, False, "gci_report missing required triad_envelope.v1 for QUALIFIED"
+    if env.get("schema") != units_check.TRIAD_ENVELOPE_SCHEMA:
+        return u_um, False, f"gci_report triad_envelope.schema invalid: {env.get('schema')!r}"
+    if env.get("tool") != units_check.TOOL_NAME or env.get("check_type") != "gci_convergence":
+        raise ValueError(
+            f"GCI report triad_envelope has invalid tool/check_type: "
+            f"{env.get('tool')!r}/{env.get('check_type')!r}"
+        )
+    env_tv = env.get("tool_version")
+    if not isinstance(env_tv, str) or not env_tv.strip() or env_tv != env_tv.strip():
+        return u_um, False, f"gci_report triad_envelope.tool_version invalid: {env_tv!r}"
+    units_check.validate_sha256(env.get("input_sha256"), "gci_report.triad_envelope.input_sha256", allow_none=False)
+    env_checked = env.get("checked_items")
+    if not isinstance(env_checked, list) or not env_checked:
+        return u_um, False, "gci_report triad_envelope.checked_items must be a non-empty list"
+
+    env_cad = env.get("cad_sha256")
+    if env_cad is not None and expected_cad_sha256 is not None:
+        norm_env_cad = units_check.validate_sha256(str(env_cad), "gci_report.cad_sha256")
+        if norm_env_cad != expected_cad_sha256:
+            raise ValueError(
+                f"GCI report cad_sha256 ({norm_env_cad[:12]}...) mismatches expected cad_sha256 ({expected_cad_sha256[:12]}...)"
+            )
+
+    blockers: list[str] = []
+    if data.get("valid") is not True:
+        blockers.append(f"gci_report valid={data.get('valid')!r} (must be True)")
+
+    ok_statuses = {"PASS", "QUALIFIED"}
+    env_status = env.get("status")
+    top_status = data.get("status")
+    if env_status not in ok_statuses:
+        blockers.append(f"gci_report triad_envelope.status={env_status!r} (must be PASS)")
+    if top_status not in ok_statuses:
+        blockers.append(f"gci_report status={top_status!r} (must be PASS)")
+    if "canonical_status" in data and data["canonical_status"] not in ok_statuses:
+        blockers.append(f"gci_report canonical_status={data['canonical_status']!r} conflicts with PASS")
+    if "gci_status" in data and data["gci_status"] not in ok_statuses:
+        blockers.append(f"gci_report gci_status={data['gci_status']!r} conflicts with PASS")
+    if "exit_code" in data and (isinstance(data["exit_code"], bool) or data["exit_code"] != 0):
+        blockers.append(f"gci_report exit_code={data['exit_code']!r} (must be 0)")
+
+    env_rev = env.get("revision")
+    if env_rev is not None:
+        if not isinstance(env_rev, str) or not env_rev.strip():
+            blockers.append(f"gci_report triad_envelope.revision invalid: {env_rev!r}")
+        elif expected_revision is not None and env_rev.strip() != expected_revision.strip():
+            blockers.append(
+                f"gci_report revision ({env_rev.strip()!r}) mismatches clearance revision ({expected_revision.strip()!r})"
+            )
+
+    env_modes = env.get("modes_checked")
+    if isinstance(env_modes, list) and env_modes and expected_mode is not None:
+        if expected_mode.strip() not in [str(m).strip() for m in env_modes]:
+            blockers.append(
+                f"gci_report modes_checked ({env_modes!r}) does not include mode ({expected_mode.strip()!r})"
+            )
+
+    if blockers:
+        return u_um, False, "; ".join(blockers)
     if u_um <= 0:
         return 0, False, "gci_report yielded u_num_um == 0 (gci_bound requires u_num_um > 0)"
     return u_um, True, None
@@ -974,8 +1208,12 @@ def _verify_mesh_manifest(
     solver_path: Path,
     inp_path: Path | None,
     explicit_cad_sha256: str | None,
-) -> str:
-    """Verify live solver/inp digests against a mesh manifest and return verified cad_sha256."""
+    expected_unit_system: str | None = None,
+) -> tuple[str, str | None]:
+    """Verify live solver/inp digests & unit_system against a mesh manifest.
+
+    Returns `(verified_cad_sha256, canonical_manifest_unit_system_or_None)`.
+    """
     if not manifest_path.is_file():
         raise FileNotFoundError(f"Mesh manifest not found: {manifest_path}")
     m = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -1001,7 +1239,17 @@ def _verify_mesh_manifest(
         exp_cad = units_check.validate_sha256(explicit_cad_sha256, "cad_sha256", allow_none=False)
         if exp_cad != m_cad:
             raise ValueError("Explicit cad_sha256 mismatches mesh manifest step_sha256")
-    return m_cad
+
+    # F3: canonicalize and cross-check unit_system if declared in mesh manifest!
+    man_us_raw = m.get("unit_system") or m.get("unitSystem")
+    man_us: str | None = None
+    if man_us_raw is not None:
+        man_us = _canonicalize_unit_system(man_us_raw, "manifest.unit_system")
+        if expected_unit_system is not None and man_us != expected_unit_system:
+            raise ValueError(
+                f"unit_system mismatch: CLI ({expected_unit_system!r}) != mesh manifest ({man_us!r})"
+            )
+    return m_cad, man_us
 
 
 def extract_clearance_from_solver(
@@ -1049,16 +1297,28 @@ def extract_clearance_from_solver(
         raise ValueError("extra_limitations must be a sequence of strings")
 
     unit_declared = unit_system is not None
+    canon_unit_system: str | None = None
     if unit_declared:
-        if unit_system not in _LENGTH_TO_UM:
-            raise ValueError(
-                f"unsupported unit_system {unit_system!r}; expected one of {sorted(_LENGTH_TO_UM.keys())}"
-            )
-        length_to_um = _LENGTH_TO_UM[unit_system]
+        canon_unit_system = _canonicalize_unit_system(unit_system, "unit_system")
+        length_to_um = _LENGTH_TO_UM[canon_unit_system]
     else:
         # Fail-closed per Triad 1.1 §4.3: without explicit unit_system, never allow QUALIFIED.
         length_to_um = Fraction(1_000_000)
         extra_notes.append("unit_system not declared; displacement scaling unverified and status capped at DIAGNOSTIC")
+
+    # F4 (§6.3): multi-file clearance extraction is strictly capped at DIAGNOSTIC until multi-run binding exists.
+    is_multi_solver = (
+        solver_b_path is not None
+        or (thermal_solver_path is not None and mech_solver_path is not None)
+    )
+    if is_multi_solver:
+        extra_notes.append("multi_solver_unattested_secondary_input")
+
+    # F2: forbid identical nset_a / nset_b in single-file extraction (case-insensitive).
+    if solver_b_path is None and nset_a.strip().upper() == nset_b.strip().upper():
+        raise ValueError(
+            f"nset_a ({nset_a!r}) and nset_b ({nset_b!r}) must refer to distinct node sets"
+        )
 
     norm_vec = _parse_normal_vec(normal) if normal is not None else None
 
@@ -1200,11 +1460,12 @@ def extract_clearance_from_solver(
         analysis_kind = extract_solver._resolve_primary_analysis_kind(ak_list)
 
     if mesh_manifest_path is not None:
-        eff_cad_sha = _verify_mesh_manifest(
+        eff_cad_sha, _manifest_us = _verify_mesh_manifest(
             Path(mesh_manifest_path),
             primary_solver_path,
             primary_inp_path,
             cad_sha256,
+            expected_unit_system=canon_unit_system,
         )
     else:
         eff_cad_sha = units_check.validate_sha256(cad_sha256, "cad_sha256", allow_none=False)
@@ -1220,6 +1481,9 @@ def extract_clearance_from_solver(
             Path(gci_report_path),
             length_to_um,
             expected_cad_sha256=eff_cad_sha,
+            expected_mode=mode,
+            expected_revision=revision,
+            expected_unit_system=canon_unit_system,
         )
         eff_u_kind = "gci_bound"
         eff_prov_u = "computed_solver"
@@ -1231,9 +1495,24 @@ def extract_clearance_from_solver(
         eff_u_um = 0
         extra_notes.append("no numerical uncertainty (gci_report or u_num_um) supplied")
 
-    method_label = f"{closure_mode}"
+    source_nsets_payload: dict[str, str] = {
+        "nset_a": actual_a.strip(),
+        "nset_b": actual_b.strip(),
+        "method": closure_mode,
+    }
     if closure_mode == "directional":
-        method_label += f"({axis if axis is not None else normal})"
+        if axis is not None:
+            ax_clean = axis.strip().lower()
+            dir_tok = ax_clean if ax_clean.startswith(("+", "-")) else f"+{ax_clean}"
+        elif norm_vec is not None:
+            dir_tok = ",".join(
+                str(v.numerator) if v.denominator == 1 else f"{v.numerator}/{v.denominator}"
+                for v in norm_vec
+            )
+        else:
+            dir_tok = ""
+        if dir_tok:
+            source_nsets_payload["direction"] = dir_tok
 
     return build_working_clearance_fem(
         clearance_id=clearance_id,
@@ -1256,11 +1535,8 @@ def extract_clearance_from_solver(
         qualified=qualified,
         load_drift_contaminated=load_drift_contaminated,
         extra_limitations=extra_notes,
-        source_nsets={
-            "nset_a": actual_a,
-            "nset_b": actual_b,
-            "method": method_label,
-        },
+        source_nsets=source_nsets_payload,
+        unit_system=canon_unit_system,
     )
 
 
@@ -1584,6 +1860,7 @@ def main(argv: list[str] | None = None) -> int:
                 revision=args.revision,
                 qualified=args.qualified,
                 load_drift_contaminated=args.load_drift_contaminated,
+                unit_system=args.unit_system,
             )
         validate_working_clearance_fem(payload)
     except (ValueError, FileNotFoundError) as exc:
