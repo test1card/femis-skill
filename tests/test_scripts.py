@@ -2354,18 +2354,25 @@ def test_astra_pass2_counterexamples_all_closed(tmp_path, capsys):
     ev_uf = extract_solver.extract_solver_evidence(dat_uf, unit_system="SI-m")
     assert ev_uf["diagnostics"]["parse_errors"] >= 2 and ev_uf["results"]["heat_flows"] == []
 
-    # 4. MAPDL wall-clock "CP = 12.34 TIME= 10:11:12" does NOT break solver health; empty "TIME=" DOES.
+    # 4. MAPDL wall-clock banners ("CP = ... TIME= 10:11:12", standalone "TIME = 03:52:36",
+    #    "DATE = ... TIME = 03:52:36") and profiling timers ("ELAPSED TIME = 42.1", "CPU TIME = 5.0")
+    #    do NOT break solver health or overwrite solution timestamps; empty "TIME=" DOES fail closed.
     out_clk = tmp_path / "clock.out"
     out_clk.write_text(
-        " CP = 12.34 TIME= 10:11:12\n"
+        " DATE = 12/26/2026   TIME = 03:52:36\n"
+        "     TIME = 03:52:36\n"
+        " *** WARNING *** CP = 12.34 TIME= 10:11:12\n"
         " LOAD STEP=1 SUBSTEP=1 TIME=1\n"
         " *GET Q FROM FSUM ITEM=ITEM HEAT VALUE= -10\n"
+        "   ELAPSED TIME = 42.10\n"
+        "   TOTAL CPU TIME = 5.00\n"
         " NUMBER OF ERROR MESSAGES ENCOUNTERED= 0\n"
         " | RUN COMPLETED |\n",
         encoding="utf-8",
     )
     ev_clk = extract_solver.extract_solver_evidence(out_clk, unit_system="SI-m")
     assert ev_clk["diagnostics"]["parse_errors"] == 0
+    assert ev_clk["results"]["heat_flows"][0]["time"] == pytest.approx(1.0)
     assert extract_solver.audit_evidence(ev_clk, expected_heat=10.0)["overall"] == "PASS"
 
     out_empty_t = tmp_path / "empty_t.out"

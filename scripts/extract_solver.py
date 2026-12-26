@@ -106,9 +106,13 @@ _MAPDL_STEP_SUBSTEP_RE = re.compile(
     re.IGNORECASE,
 )
 _MAPDL_SUBSTEP_ONLY_RE = re.compile(r"(?:^|[\s,])SUBSTEP\s*=\s*(\d+)", re.IGNORECASE)
-_MAPDL_WALLCLOCK_RE = re.compile(r"\bCP\s*=\s*\S+.*?\bTIME\s*=\s*\d{1,2}:\d{2}:\d{2}\b", re.IGNORECASE)
-_MAPDL_TIME_RE = re.compile(
+_MAPDL_WALLCLOCK_TOK_RE = re.compile(r"^\d{1,2}:\d{2}:\d{2}$")
+_MAPDL_INLINE_TIME_RE = re.compile(
     r"(?:^|[\s,])TIME(?:/FREQUENCY)?\s*=\s*([^\s,]*)",
+    re.IGNORECASE,
+)
+_MAPDL_SOL_TIME_RE = re.compile(
+    r"(?:^\s*TIME(?:/FREQUENCY)?|\bTIME/FREQUENCY)\s*=\s*([^\s,]*)",
     re.IGNORECASE,
 )
 
@@ -942,11 +946,18 @@ def extract_mapdl(out_path: Path, *, include_siblings: bool = True) -> dict[str,
                 cur_time = None
                 cur_time_key = None
 
-            # Ignore Ansys wall-clock banners such as "CP = 12.34 TIME= 10:11:12".
-            is_wallclock = bool(_MAPDL_WALLCLOCK_RE.search(raw))
             m_step = _MAPDL_STEP_SUBSTEP_RE.search(raw)
             m_sub_only = _MAPDL_SUBSTEP_ONLY_RE.search(raw) if not m_step else None
-            m_time = None if is_wallclock else _MAPDL_TIME_RE.search(raw)
+            # Only parse TIME= inline on LOAD STEP/SUBSTEP lines, or as leading TIME=/TIME/FREQUENCY=;
+            # unconditionally ignore wall-clock HH:MM:SS banners (e.g. "TIME = 03:52:36", "CP = ... TIME= 10:11:12")
+            # and non-solution profiling lines ("ELAPSED TIME =", "CPU TIME =").
+            m_time = (
+                _MAPDL_INLINE_TIME_RE.search(raw)
+                if (m_step or m_sub_only)
+                else _MAPDL_SOL_TIME_RE.search(raw)
+            )
+            if m_time and _MAPDL_WALLCLOCK_TOK_RE.fullmatch(m_time.group(1)):
+                m_time = None
 
             if m_step:
                 new_step = int(m_step.group(1))
