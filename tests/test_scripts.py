@@ -3866,5 +3866,220 @@ def test_astra_triad11_round3_r3_01_r3_02_r3_03_closed(tmp_path, capsys):
             assert rec_mod["u_num_um"] == 3
 
 
+def test_astra_triad11_round4_r4_01_to_r4_04_and_r4_12_closed(tmp_path, capsys):
+    import json
+    from decimal import Decimal
+    from fractions import Fraction
+
+    cad = "1" * 64
+
+    # --- R4-01 (D1): CalculiX space-insensitive keyword & NSET parameter parsing ---
+    for kind, hdr2 in (
+        ("normal", "*NSET, NSET=VESSEL_INNER"),
+        ("spaced", "*NSET, NSET = VESSEL_INNER"),
+        ("skw", "*N SET, NSET=VESSEL_INNER"),
+        ("spaced_gen", "*N SET, NSET = VESSEL_INNER, GEN ERATE"),
+    ):
+        inp_p = tmp_path / f"d1_{kind}.inp"
+        body2 = "502, 504, 1\n" if kind == "spaced_gen" else "502, 503, 504\n"
+        inp_p.write_text(
+            "*NSET, NSET = SHIELD_OUTER\n100\n"
+            "*NSET, NSET=VESSEL_INNER\n262\n"
+            f"{hdr2}\n{body2}"
+            "*ST EP\n*ST ATIC\n*TEMPER ATURE\nNALL, 70.0\n*END STEP\n",
+            encoding="utf-8",
+        )
+        nsets = clearance_evidence._parse_ccx_inp_nsets(inp_p)
+        assert nsets["SHIELD_OUTER"] == {100}, f"D1 {kind}: {nsets}"
+        assert nsets["VESSEL_INNER"] == {262, 502, 503, 504}, f"D1 {kind}: {nsets}"
+
+        # Truncated .dat with ONLY node 262 MUST be rejected (cannot give QUALIFIED 154 um!).
+        dat_p = tmp_path / f"d1_{kind}.dat"
+        dat_p.write_text(
+            "                        S T E P       1\n"
+            "                                INCREMENT     1\n"
+            " displacements (vx,vy,vz) for set SHIELD_OUTER and time  0.1000000E+01\n"
+            "     100  1.540000E-04  0.000000E+00  0.000000E+00\n"
+            " displacements (vx,vy,vz) for set VESSEL_INNER and time  0.1000000E+01\n"
+            "     262  0.000000E+00  0.000000E+00  0.000000E+00\n",
+            encoding="utf-8",
+        )
+        (tmp_path / f"d1_{kind}.log").write_text(" Job finished\n", encoding="utf-8")
+        (tmp_path / f"d1_{kind}.sta").write_text(
+            "SUMMARY OF JOB INFORMATION\n"
+            "  STEP      INC     ATT  ITRS     TOT TIME     STEP TIME      INC TIME\n"
+            "     1          1     1     1  0.100000E+01  0.100000E+01  0.100000E+01\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="Incomplete/corrupted|node set mismatch"):
+            clearance_evidence.extract_clearance_from_solver(
+                clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+                nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=dat_p,
+                cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+                u_num_um=3, uncertainty_kind="interval_bound", revision="Rev B", qualified=True,
+            )
+
+    # --- R4-02 (D2): strict TOT TIME printed-token rounding-interval overlap & trailing U ---
+    assert clearance_evidence._times_match_printed_tokens("0.1000000E+01", "0.100000E+01") is True
+    assert clearance_evidence._times_match_printed_tokens("0.3333333E+00", "0.333333E+00") is True
+    assert clearance_evidence._times_match_printed_tokens("0.1000000E-07", "0.100000E-05") is False
+    assert clearance_evidence._times_match_printed_tokens("0.1000000E+01", "0.200000E+01") is False
+
+    base_inp_d2 = (
+        "*NSET, NSET=SHIELD_OUTER\n1\n*NSET, NSET=VESSEL_INNER\n2\n"
+        "*STEP\n*STATIC\n*TEMPERATURE\nNALL, 70.0\n*END STEP\n"
+    )
+    base_dat_d2 = (
+        "                        S T E P       1\n"
+        "                                INCREMENT     1\n"
+        " displacements (vx,vy,vz) for set SHIELD_OUTER and time  0.1000000E+01\n"
+        "       1  3.000000E-04  0.000000E+00  0.000000E+00\n"
+        " displacements (vx,vy,vz) for set VESSEL_INNER and time  0.1000000E+01\n"
+        "       2 -1.843912E-04  0.000000E+00  0.000000E+00\n"
+    )
+    base_sta_d2 = (
+        "SUMMARY OF JOB INFORMATION\n"
+        "  STEP      INC     ATT  ITRS     TOT TIME     STEP TIME      INC TIME\n"
+        "     1          1     1     1  0.100000E+01  0.100000E+01  0.100000E+01\n"
+    )
+    for tag, dat_s, sta_s in (
+        ("short_time", base_dat_d2.replace("0.1000000E+01", "0.1000000E-07"), base_sta_d2.replace("0.100000E+01", "0.100000E-05")),
+        ("onlytot", base_dat_d2, base_sta_d2.replace("0.100000E+01", "0.200000E+01", 1)),
+        ("nonnumeric", base_dat_d2, base_sta_d2.replace("0.100000E+01", "NaN", 1)),
+        ("lateunconverged", base_dat_d2, base_sta_d2 + "     1   2   1U    4   0.110000E+01  0.110000E+01  0.100000E+00\n"),
+    ):
+        dp = tmp_path / f"d2_{tag}.dat"
+        dp.write_text(dat_s, encoding="utf-8")
+        (tmp_path / f"d2_{tag}.inp").write_text(base_inp_d2, encoding="utf-8")
+        (tmp_path / f"d2_{tag}.sta").write_text(sta_s, encoding="utf-8")
+        (tmp_path / f"d2_{tag}.log").write_text(" Job finished\n", encoding="utf-8")
+        with pytest.raises(ValueError):
+            clearance_evidence.extract_clearance_from_solver(
+                clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+                nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=dp,
+                cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+                u_num_um=3, uncertainty_kind="interval_bound", revision="Rev B", qualified=True,
+            )
+
+    # --- R4-03 (D8): exact Fraction GCI ceiling (equal -> 2, barelyAbove -> 3, exact_f3_in_json -> 3) ---
+    dp_ok = tmp_path / "d8_ok.dat"
+    dp_ok.write_text(base_dat_d2, encoding="utf-8")
+    (tmp_path / "d8_ok.inp").write_text(base_inp_d2, encoding="utf-8")
+    (tmp_path / "d8_ok.sta").write_text(base_sta_d2, encoding="utf-8")
+    (tmp_path / "d8_ok.log").write_text(" Job finished\n", encoding="utf-8")
+
+    for key, f3_str, exp_u in (
+        ("equal", "0.0004634912", 2),
+        ("barelyAbove", "0.0004634912000000000001", 3),
+        ("above", "0.00046349121", 3),
+    ):
+        rc_d8 = gci.main([
+            "1", "0.0004843912", "2", "0.0004799912", "4", f3_str,
+            "--formal-order", "2", "--json", "--canonical-status",
+            "--mode", "cryo", "--revision", "Rev B", "--cad-sha256", cad,
+        ])
+        assert rc_d8 == 0
+        raw_json = capsys.readouterr().out
+        gp = tmp_path / f"d8_{key}.json"
+        gp.write_text(raw_json, encoding="utf-8")
+        rec_d8 = clearance_evidence.extract_clearance_from_solver(
+            clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+            nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=dp_ok,
+            cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+            gci_report_path=gp, revision="Rev B", qualified=True,
+        )
+        assert rec_d8["status"] == "QUALIFIED" and rec_d8["u_num_um"] == exp_u, f"D8 {key}: {rec_d8}"
+
+        if key == "barelyAbove":
+            # Also verify exact_f3_in_json (even if f3_str is stripped and f3 carries the 22-digit token!)
+            g_no_str = json.loads(raw_json)
+            for sk in [k for k in list(g_no_str) if k.endswith("_str")]:
+                g_no_str.pop(sk)
+            txt_exact = json.dumps(g_no_str).replace('"f3": 0.0004634912,', f'"f3": {f3_str},')
+            assert f3_str in txt_exact
+            gp_ex = tmp_path / "d8_exact_f3_in_json.json"
+            gp_ex.write_text(txt_exact, encoding="utf-8")
+            rec_ex = clearance_evidence.extract_clearance_from_solver(
+                clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+                nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=dp_ok,
+                cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+                gci_report_path=gp_ex, revision="Rev B", qualified=True,
+            )
+            assert rec_ex["status"] == "QUALIFIED" and rec_ex["u_num_um"] == 3
+
+    # Non-uniform refinement ratio (h3=4.001): certified 80-digit upper bound yields 3 um (> 2.0092 um).
+    u_nonunif, gci_upper = clearance_evidence._exact_or_certified_gci_abs_um_ceil(
+        Decimal("1"), Decimal("0.0004843912"),
+        Decimal("2"), Decimal("0.0004789755"),
+        Decimal("4.001"), Decimal("0.0004552967"),
+        Decimal("1.25"), Fraction(1_000_000),
+    )
+    assert u_nonunif == 3 and gci_upper > Decimal("0.000002009")
+
+    # --- R4-04 (D9): check BOTH unit_system and unitSystem in mesh_manifest, gci_report & triad_envelope ---
+    base_mm = {
+        "step_sha256": cad,
+        "dat_sha256": clearance_evidence._sha256_file(dp_ok),
+        "inp_sha256": clearance_evidence._sha256_file(dp_ok.with_suffix(".inp")),
+    }
+    gp_d9_base = tmp_path / "d8_equal.json"
+    for key in ("snake", "camel", "both"):
+        mm_mod = dict(base_mm)
+        if key == "snake":
+            mm_mod["unit_system"] = "MM-N-tonne-s"
+        elif key == "camel":
+            mm_mod["unitSystem"] = "MM-N-tonne-s"
+        else:
+            mm_mod["unit_system"] = "SI-m"
+            mm_mod["unitSystem"] = "MM-N-tonne-s"
+        pm = tmp_path / f"d9_mm_{key}.json"
+        pm.write_text(json.dumps(mm_mod), encoding="utf-8")
+        with pytest.raises(ValueError):
+            clearance_evidence.extract_clearance_from_solver(
+                clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+                nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=dp_ok,
+                mesh_manifest_path=pm, unit_system="SI-m", closure_mode="directional", axis="x",
+                gci_report_path=gp_d9_base, revision="Rev B", qualified=True,
+            )
+
+    for key in ("gSnake", "gCamel", "gBoth", "gEnvConflict"):
+        g_mod = json.loads(gp_d9_base.read_text(encoding="utf-8"))
+        if key == "gSnake":
+            g_mod["unit_system"] = "MM-N-tonne-s"
+        elif key == "gCamel":
+            g_mod["unitSystem"] = "MM-N-tonne-s"
+        elif key == "gBoth":
+            g_mod["unit_system"] = "SI-m"
+            g_mod["unitSystem"] = "MM-N-tonne-s"
+        else:
+            g_mod["unit_system"] = "SI-m"
+            g_mod["triad_envelope"]["unitSystem"] = "MM-N-tonne-s"
+        gm = tmp_path / f"d9_gci_{key}.json"
+        gm.write_text(json.dumps(g_mod), encoding="utf-8")
+        with pytest.raises(ValueError):
+            clearance_evidence.extract_clearance_from_solver(
+                clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+                nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=dp_ok,
+                cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+                gci_report_path=gm, revision="Rev B", qualified=True,
+            )
+
+    # --- R4-12 (D6) & R4-11 (§8.1-§8.2): exact vector syntax, Fraction norm^2 bounds & ASCII NSETs ---
+    assert clearance_evidence._validate_direction("0.6,0.8,0") == "0.6,0.8,0"
+    assert clearance_evidence._validate_direction("-0.6,-0.8,0") == "-0.6,-0.8,0"
+    for bad_dir in ("1.0000014,0,0", "1.000002,0,0", "6e-1,8e-1,0", "+0.6,+0.8,0", "0.9999989,0,0"):
+        with pytest.raises(ValueError):
+            clearance_evidence._validate_direction(bad_dir)
+
+    # Reject U+00A0 non-breaking space in NSET names (§8.2)
+    with pytest.raises(ValueError):
+        clearance_evidence._validate_source_nsets({
+            "nset_a": "\u00a0SHIELD_OUTER",
+            "nset_b": "VESSEL_INNER",
+            "method": "directional",
+            "direction": "+x",
+        })
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))

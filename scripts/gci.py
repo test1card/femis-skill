@@ -201,7 +201,7 @@ def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None, ab
     f2, df2 = _validate_finite("f2", f2)
     h3, dh3 = _validate_finite("h3", h3)
     f3, df3 = _validate_finite("f3", f3)
-    Fs, _ = _validate_finite("Fs", Fs)
+    Fs, dFs = _validate_finite("Fs", Fs)
     if Fs < 1.0:
         raise ValueError("Safety factor Fs must be >= 1.0 (Roache standard: 1.25 for >=3 grids, 3.0 for 2 grids).")
     if formal_order is not None:
@@ -506,6 +506,15 @@ def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None, ab
         "f3": float(df3),
         "h4": float(dh4) if dh4 is not None else None,
         "f4": float(df4) if df4 is not None else None,
+        "h1_str": str(dh1),
+        "f1_str": str(df1),
+        "h2_str": str(dh2),
+        "f2_str": str(df2),
+        "h3_str": str(dh3),
+        "f3_str": str(df3),
+        "h4_str": str(dh4) if dh4 is not None else None,
+        "f4_str": str(df4) if df4 is not None else None,
+        "Fs_str": str(dFs),
         "regime": regime,
         "convergence_ratio_R": R,
         "r_crit": r_crit,

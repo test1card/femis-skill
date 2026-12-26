@@ -400,6 +400,7 @@ def _parse_ccx_sta(sta_path: Path) -> dict[str, Any]:
     max_attempts = 0
     parse_errors = 0
     parse_diagnostics: list[str] = []
+    trailing_unconverged = False
     with sta_path.open("r", encoding="utf-8", errors="replace") as fh:
         for lineno, line in enumerate(fh, 1):
             s = line.strip()
@@ -418,8 +419,10 @@ def _parse_ccx_sta(sta_path: Path) -> dict[str, Any]:
                 parse_errors += 1
                 parse_diagnostics.append(f"Malformed/incomplete .sta row at {sta_path.name}:{lineno}: {s!r}")
                 continue
-            # Unconverged cutback attempts carry a trailing 'U' on ATT (e.g. '1U'); skip cleanly.
+            # Unconverged cutback attempts carry a trailing 'U' on ATT (e.g. '1U').
+            # Valid only if followed by a subsequent converged increment; a trailing U marks non-convergence.
             if parts[2].upper().endswith("U") and parts[2][:-1].isdigit():
+                trailing_unconverged = True
                 continue
             try:
                 step = int(parts[0])
@@ -441,6 +444,7 @@ def _parse_ccx_sta(sta_path: Path) -> dict[str, Any]:
                 parse_errors += 1
                 parse_diagnostics.append(f"Malformed/non-finite time token in .sta at {sta_path.name}:{lineno}: {s!r}")
                 continue
+            trailing_unconverged = False
             max_attempts = max(max_attempts, att)
             increments.append({
                 "step": step,
@@ -464,6 +468,7 @@ def _parse_ccx_sta(sta_path: Path) -> dict[str, Any]:
         "final_step_time": increments[-1]["step_time"] if increments else None,
         "final_total_time_str": increments[-1]["total_time_str"] if increments else None,
         "final_step_time_str": increments[-1]["step_time_str"] if increments else None,
+        "trailing_unconverged": trailing_unconverged,
         "parse_errors": parse_errors,
         "parse_diagnostics": parse_diagnostics,
         "increments": increments,
@@ -524,14 +529,19 @@ def _iter_ccx_inp_lines(inp_path: Path, _seen: set[Path] | None = None):
                 s = raw.strip()
                 if not s or s.startswith("**"):
                     continue
-                if s.upper().startswith("*INCLUDE"):
-                    m = re.search(r"INPUT\s*=\s*([^,\s]+)", s, re.IGNORECASE)
-                    if m:
-                        inc_name = m.group(1).strip().strip('"').strip("'")
-                        inc_path = (resolved.parent / inc_name).resolve()
-                        if inc_path.is_file():
-                            yield from _iter_ccx_inp_lines(inc_path, _seen)
-                    continue
+                if s.startswith("*"):
+                    kw_compact = re.sub(r"[ \t]+", "", s.split(",", 1)[0]).upper()
+                    if kw_compact == "*INCLUDE":
+                        for p in s.split(",")[1:]:
+                            if "=" in p:
+                                pk, pv = p.split("=", 1)
+                                if re.sub(r"[ \t]+", "", pk).upper() == "INPUT":
+                                    inc_name = pv.strip().strip('"').strip("'")
+                                    inc_path = (resolved.parent / inc_name).resolve()
+                                    if inc_path.is_file():
+                                        yield from _iter_ccx_inp_lines(inc_path, _seen)
+                                    break
+                        continue
                 yield s
     finally:
         _seen.discard(resolved)
@@ -549,15 +559,15 @@ def _detect_ccx_inp_analysis_kinds(inp_path: Path) -> list[str]:
     for s in _iter_ccx_inp_lines(inp_path):
         if not s.startswith("*"):
             continue
-        kw = s.upper().split(",", 1)[0].strip()
+        kw = re.sub(r"[ \t]+", "", s.split(",", 1)[0]).upper()
         if kw == "*STEP":
             in_step = True
             cur_step = {"kind": None, "has_temperature": False}
             steps.append(cur_step)
-        elif kw == "*END STEP":
+        elif kw == "*ENDSTEP":
             in_step = False
             cur_step = None
-        elif kw in ("*COUPLED TEMPERATURE-DISPLACEMENT", "*UNCOUPLED TEMPERATURE-DISPLACEMENT"):
+        elif kw in ("*COUPLEDTEMPERATURE-DISPLACEMENT", "*UNCOUPLEDTEMPERATURE-DISPLACEMENT"):
             if cur_step is not None:
                 cur_step["kind"] = "thermo_mechanical"
             else:
@@ -572,7 +582,7 @@ def _detect_ccx_inp_analysis_kinds(inp_path: Path) -> list[str]:
                 cur_step["kind"] = "buckling"
             else:
                 steps.append({"kind": "buckling", "has_temperature": False})
-        elif kw == "*HEAT TRANSFER":
+        elif kw == "*HEATTRANSFER":
             if cur_step is not None:
                 cur_step["kind"] = "thermal"
             else:

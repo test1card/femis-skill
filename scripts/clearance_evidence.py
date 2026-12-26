@@ -23,7 +23,7 @@ import re
 import sys
 import tempfile
 from collections.abc import Mapping, Sequence
-from decimal import Decimal, InvalidOperation, localcontext
+from decimal import Decimal, InvalidOperation, ROUND_CEILING, localcontext
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -249,6 +249,15 @@ _GCI_BASE_REQUIRED_CHECKS = frozenset({
     "observed_order_p",
 })
 _CANONICAL_AXIS_DIRECTIONS = frozenset({"+x", "-x", "+y", "-y", "+z", "-z"})
+# Triad 1.1 §8.1 / R4-12: strict canonical vector component syntax & exact rational norm^2 bounds.
+_CANONICAL_VECTOR_COMP_RE = re.compile(r"^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$")
+_UNIT_NORM_SQ_MIN = Fraction(999_998_000_001, 10**12)  # (1 - 1e-6)^2
+_UNIT_NORM_SQ_MAX = Fraction(1_000_002_000_001, 10**12)  # (1 + 1e-6)^2
+
+
+def _is_valid_ascii_nset(val: object) -> bool:
+    """Triad 1.1 §8.2 / R4-11: non-empty ASCII non-whitespace token (0x21..0x7E; rejects U+00A0)."""
+    return isinstance(val, str) and bool(val) and all(0x21 <= ord(ch) <= 0x7E for ch in val)
 
 
 def _decimal_to_clean_str(d: Decimal) -> str:
@@ -261,7 +270,7 @@ def _decimal_to_clean_str(d: Decimal) -> str:
 
 
 def _validate_direction(raw: object) -> str:
-    """Validate canonical directional closure orientation ('+x'|'-x'|...|'-z' or unit 'nx,ny,nz')."""
+    """Validate canonical directional closure orientation (§8.1: '+x'..'-z' or unit 'nx,ny,nz')."""
     if not isinstance(raw, str) or not raw.strip() or raw != raw.strip():
         raise ValueError(f"source_nsets.direction must be a non-empty trimmed string, got {raw!r}")
     if raw in _CANONICAL_AXIS_DIRECTIONS:
@@ -274,27 +283,28 @@ def _validate_direction(raw: object) -> str:
             f"source_nsets.direction must be one of {sorted(_CANONICAL_AXIS_DIRECTIONS)} "
             f"or a normalized unit vector 'nx,ny,nz', got {raw!r}"
         )
-    comps: list[Decimal] = []
+    comps: list[Fraction] = []
     for tok in parts:
-        if not extract_solver._FULL_FLOAT_RE.fullmatch(tok):
-            raise ValueError(f"source_nsets.direction contains invalid component {tok!r} in {raw!r}")
+        if not _CANONICAL_VECTOR_COMP_RE.fullmatch(tok):
+            raise ValueError(
+                f"source_nsets.direction component {tok!r} violates §8.1 canonical decimal syntax "
+                f"(no scientific notation or leading '+'): {raw!r}"
+            )
         try:
-            d = Decimal(tok.replace("D", "E").replace("d", "e"))
+            d = Decimal(tok)
         except InvalidOperation as exc:
             raise ValueError(f"source_nsets.direction contains invalid decimal {tok!r}") from exc
         if not d.is_finite():
             raise ValueError(f"source_nsets.direction must be finite: {raw!r}")
-        comps.append(d)
-    with localcontext() as ctx:
-        ctx.prec = 50
-        norm_sq = comps[0] * comps[0] + comps[1] * comps[1] + comps[2] * comps[2]
-        if norm_sq <= 0:
-            raise ValueError(f"source_nsets.direction vector must be non-zero: {raw!r}")
-        norm = norm_sq.sqrt()
-        if abs(norm - Decimal(1)) > Decimal("1e-6"):
-            raise ValueError(
-                f"source_nsets.direction vector must be unit-normalized (|n|={norm}, got {raw!r})"
-            )
+        comps.append(Fraction(d))
+    norm_sq = comps[0] * comps[0] + comps[1] * comps[1] + comps[2] * comps[2]
+    if norm_sq <= 0:
+        raise ValueError(f"source_nsets.direction vector must be non-zero: {raw!r}")
+    if not (_UNIT_NORM_SQ_MIN <= norm_sq <= _UNIT_NORM_SQ_MAX):
+        raise ValueError(
+            f"source_nsets.direction vector must satisfy (1-1e-6)^2 <= |n|^2 <= (1+1e-6)^2 "
+            f"(|n|^2={float(norm_sq):.12f}, got {raw!r})"
+        )
     return raw
 
 
@@ -348,6 +358,11 @@ def _validate_source_nsets(source_nsets: object) -> dict[str, str]:
         if not isinstance(v, str) or not v.strip() or v != v.strip():
             raise ValueError(f"source_nsets[{k!r}] must be a non-empty trimmed string, got {v!r}")
         out[k] = v
+    if not _is_valid_ascii_nset(out["nset_a"]) or not _is_valid_ascii_nset(out["nset_b"]):
+        raise ValueError(
+            f"source_nsets nset_a/nset_b must be ASCII non-whitespace tokens (0x21..0x7E): "
+            f"{out['nset_a']!r}, {out['nset_b']!r}"
+        )
     if out["nset_a"].upper() == out["nset_b"].upper():
         raise ValueError(
             f"source_nsets.nset_a ({out['nset_a']!r}) and nset_b ({out['nset_b']!r}) must be distinct node sets"
@@ -745,7 +760,11 @@ def _parse_exact_decimal_fraction(tok: str) -> Fraction | None:
 
 
 def _parse_ccx_inp_nsets(inp_path: Path) -> dict[str, set[int]]:
-    """Extract all `*NSET` (including `GENERATE`, nested sets, and `*NODE, NSET=...`) from a CalculiX .inp tree."""
+    """Extract all `*NSET` (including `GENERATE`, nested sets, and `*NODE, NSET=...`) from a CalculiX .inp tree.
+
+    R4-01 / §8.4: strips all spaces/tabs inside CalculiX keyword names and parameters before matching
+    (e.g. `*NSET, NSET = VESSEL_INNER`, `*N SET, NSET=VESSEL_INNER`), matching ccx 1:1.
+    """
     if not inp_path.is_file():
         return {}
     nsets: dict[str, set[int]] = {}
@@ -759,18 +778,23 @@ def _parse_ccx_inp_nsets(inp_path: Path) -> dict[str, set[int]]:
             cur_mode = None
             cur_nset = None
             cur_generate = False
-            parts = [p.strip() for p in s.split(",") if p.strip()]
-            kw = parts[0].upper() if parts else ""
+            parts = [p for p in s.split(",") if p.strip()]
+            kw = re.sub(r"[ \t]+", "", parts[0]).upper() if parts else ""
             params = parts[1:]
             if kw == "*NSET":
                 name: str | None = None
                 gen = False
                 for p in params:
-                    up = p.upper()
-                    if up == "GENERATE":
-                        gen = True
-                    elif up.startswith("NSET="):
-                        name = p.split("=", 1)[1].strip().upper()
+                    if "=" in p:
+                        pk_raw, pv_raw = p.split("=", 1)
+                        pk = re.sub(r"[ \t]+", "", pk_raw).upper()
+                        pv = re.sub(r"[ \t]+", "", pv_raw).upper()
+                        if pk == "NSET" and pv:
+                            name = pv
+                    else:
+                        pk = re.sub(r"[ \t]+", "", p).upper()
+                        if pk == "GENERATE":
+                            gen = True
                 if name:
                     cur_mode = "NSET"
                     cur_nset = name
@@ -779,8 +803,12 @@ def _parse_ccx_inp_nsets(inp_path: Path) -> dict[str, set[int]]:
             elif kw == "*NODE":
                 name = None
                 for p in params:
-                    if p.upper().startswith("NSET="):
-                        name = p.split("=", 1)[1].strip().upper()
+                    if "=" in p:
+                        pk_raw, pv_raw = p.split("=", 1)
+                        pk = re.sub(r"[ \t]+", "", pk_raw).upper()
+                        pv = re.sub(r"[ \t]+", "", pv_raw).upper()
+                        if pk == "NSET" and pv:
+                            name = pv
                 if name:
                     cur_mode = "NODE"
                     cur_nset = name
@@ -818,7 +846,7 @@ def _parse_ccx_inp_nsets(inp_path: Path) -> dict[str, set[int]]:
                             raise ValueError(f"Non-positive node ID {nid} in *NSET {cur_nset!r}")
                         nsets[cur_nset].add(nid)
                     else:
-                        pending_refs.append((cur_nset, tok.upper()))
+                        pending_refs.append((cur_nset, re.sub(r"[ \t]+", "", tok).upper()))
 
     # Resolve nested NSET references iteratively to a fixed point.
     if pending_refs:
@@ -836,11 +864,27 @@ def _parse_ccx_inp_nsets(inp_path: Path) -> dict[str, set[int]]:
     return nsets
 
 
-def _times_match_decimal(dat_t: Decimal, sta_t: Decimal) -> bool:
-    diff = abs(dat_t - sta_t)
-    scale = max(abs(dat_t), abs(sta_t))
-    tol = max(Decimal("1e-6"), Decimal("1e-5") * scale)
-    return diff <= tol
+def _printed_token_interval(raw_tok: str) -> tuple[Fraction, Fraction]:
+    """Return exact rounding interval `[val - 0.5*ulp, val + 0.5*ulp]` of a printed decimal token (R4-02 / §8.3)."""
+    s = raw_tok.strip().replace("D", "E").replace("d", "e")
+    d = Decimal(s)
+    if not d.is_finite():
+        raise ValueError(f"Non-finite time token {raw_tok!r}")
+    val = Fraction(d)
+    if "." not in s and "E" not in s and "e" not in s:
+        return val, val
+    exp = d.as_tuple().exponent
+    if not isinstance(exp, int):
+        raise ValueError(f"Non-finite time token {raw_tok!r}")
+    half_ulp = Fraction(1, 2) * (Fraction(10) ** exp)
+    return val - half_ulp, val + half_ulp
+
+
+def _times_match_printed_tokens(dat_tok: str, sta_tok: str) -> bool:
+    """Verify rounding intervals of printed .dat and .sta TOT TIME tokens intersect (zero fixed abs floor)."""
+    lo1, hi1 = _printed_token_interval(dat_tok)
+    lo2, hi2 = _printed_token_interval(sta_tok)
+    return max(lo1, lo2) <= min(hi1, hi2)
 
 
 def _parse_ccx_displacements_with_ids(
@@ -898,6 +942,7 @@ def _parse_ccx_displacements_with_ids(
                     "increment": inc,
                     "time_key": tm_pair[1],
                     "time_dec": t_dec,
+                    "time_tok": raw_t_tok,
                     "set": m_dh.group(1),
                     "nodes": [],
                     "node_ids": set(),
@@ -955,7 +1000,7 @@ def _parse_ccx_displacements_with_ids(
 
     final_key = (blocks[-1]["step"], blocks[-1]["increment"], blocks[-1]["time_key"])
     final_step_inc = (blocks[-1]["step"], blocks[-1]["increment"])
-    final_time_dec: Decimal = blocks[-1]["time_dec"]
+    final_time_tok: str = blocks[-1]["time_tok"]
 
     if latest_step_inc > final_step_inc:
         raise ValueError(
@@ -968,13 +1013,18 @@ def _parse_ccx_displacements_with_ids(
             f"{latest_output_key} in {dat_path.name} has no displacement table"
         )
 
-    # R3-02: verify BOTH (step, increment) AND converged time against sibling .sta (exact Decimal tokens).
+    # R3-02 / R4-02 (§8.3): verify (step, increment), absence of trailing unconverged cutback,
+    # and printed-token rounding-interval overlap strictly against sibling .sta TOT TIME!
     sta_path = dat_path.with_suffix(".sta")
     if sta_path.is_file():
         sta_info = extract_solver._parse_ccx_sta(sta_path)
         if sta_info.get("parse_errors", 0) > 0:
             raise ValueError(
                 f"Corrupted/incomplete sibling .sta file {sta_path.name}: {sta_info.get('parse_diagnostics')}"
+            )
+        if sta_info.get("trailing_unconverged"):
+            raise ValueError(
+                f"Sibling .sta file {sta_path.name} ends with an unconverged cutback attempt (U)"
             )
         sta_incs = sta_info.get("increments") or []
         if not sta_incs:
@@ -988,12 +1038,11 @@ def _parse_ccx_displacements_with_ids(
                 f"Stale CalculiX displacement snapshot {final_step_inc}: sibling .sta final "
                 f"converged (step, increment) is {sta_last} without matching U output"
             )
-        sta_tot_t = Decimal(str(sta_last_rec["total_time_str"]).replace("D", "E").replace("d", "e"))
-        sta_step_t = Decimal(str(sta_last_rec["step_time_str"]).replace("D", "E").replace("d", "e"))
-        if not (_times_match_decimal(final_time_dec, sta_step_t) or _times_match_decimal(final_time_dec, sta_tot_t)):
+        sta_tot_tok = str(sta_last_rec["total_time_str"])
+        if not _times_match_printed_tokens(final_time_tok, sta_tot_tok):
             raise ValueError(
-                f"CalculiX .dat displacement time ({final_time_dec}) mismatches sibling .sta final "
-                f"converged time (step_time={sta_step_t}, total_time={sta_tot_t})"
+                f"CalculiX .dat displacement time ({final_time_tok}) mismatches sibling .sta final "
+                f"TOT TIME ({sta_tot_tok}) by rounding-interval check"
             )
 
     eff_inp = inp_path if inp_path is not None else dat_path.with_suffix(".inp")
@@ -1441,6 +1490,158 @@ def _as_finite_decimal(val: object) -> Decimal | None:
     return d if d.is_finite() else None
 
 
+def _extract_unit_system_strict(obj: Mapping[str, Any], label: str) -> str | None:
+    """R4-04 / §8.5: check BOTH `unit_system` and `unitSystem`, canonicalize, and fail closed on conflict."""
+    found: list[tuple[str, str]] = []
+    for key in ("unit_system", "unitSystem"):
+        if key in obj and obj[key] is not None:
+            canon = _canonicalize_unit_system(obj[key], f"{label}.{key}")
+            found.append((key, canon))
+    if not found:
+        return None
+    first_key, first_val = found[0]
+    for key, val in found[1:]:
+        if val != first_val:
+            raise ValueError(
+                f"Conflicting unit system aliases in {label}: {first_key}={first_val!r} != {key}={val!r}"
+            )
+    return first_val
+
+
+def _parse_gci_primary_decimal(
+    data: Mapping[str, Any],
+    key: str,
+    blockers: list[str],
+) -> Decimal | None:
+    """Read primary numeric GCI field `key` alongside optional lossless `{key}_str` (R4-03).
+
+    - Rejects missing numeric `key` even if `{key}_str` is present.
+    - Rejects conflicts where `float(key_str) != float(key)` (e.g. tampering `f3 = 2*f1`).
+    - When consistent, uses the higher-precision lossless Decimal representation!
+    """
+    str_key = f"{key}_str"
+    has_num = key in data and data[key] is not None
+    has_str = str_key in data and data[str_key] is not None
+    if not has_num:
+        if has_str:
+            blockers.append(f"gci_report missing numeric {key!r} while {str_key!r} is present")
+        return None
+    d_num = _as_finite_decimal(data[key])
+    if d_num is None:
+        blockers.append(f"gci_report field {key!r} is non-finite or non-numeric: {data[key]!r}")
+        return None
+    if not has_str:
+        return d_num
+    raw_s = data[str_key]
+    if not isinstance(raw_s, str) or not raw_s.strip():
+        blockers.append(f"gci_report field {str_key!r} must be a non-empty decimal string")
+        return d_num
+    try:
+        d_str = Decimal(raw_s.strip().replace("D", "E").replace("d", "e"))
+    except InvalidOperation:
+        blockers.append(f"gci_report field {str_key!r} is not a valid decimal: {raw_s!r}")
+        return d_num
+    if not d_str.is_finite():
+        blockers.append(f"gci_report field {str_key!r} is non-finite: {raw_s!r}")
+        return d_num
+    if float(d_str) != float(d_num):
+        blockers.append(f"gci_report {key}={d_num} conflicts with {str_key}={d_str}")
+        return d_num
+    # Both agree to float64; keep whichever token carries more significant digits (handles both
+    # lossless gci.py `f3_str` and hand-restored high-precision JSON `f3` in `exact_f3_in_json`).
+    if len(d_num.as_tuple().digits) > len(d_str.as_tuple().digits):
+        return d_num
+    return d_str
+
+
+def _exact_or_certified_gci_abs_um_ceil(
+    h1: Decimal,
+    f1: Decimal,
+    h2: Decimal,
+    f2: Decimal,
+    h3: Decimal,
+    f3: Decimal,
+    fs: Decimal,
+    length_to_um: Fraction,
+) -> tuple[int, Decimal]:
+    """Compute exact (uniform r21==r32) or certified 80-digit upper-bound (general r) GCI_fine_abs (R4-03 / §8.6).
+
+    Returns `(u_num_um_ceil, gci_fine_abs_upper_decimal)`.
+    """
+    fh1, fh2, fh3 = Fraction(h1), Fraction(h2), Fraction(h3)
+    ff1, ff2, ff3 = Fraction(f1), Fraction(f2), Fraction(f3)
+    ffs = Fraction(fs)
+    fe21 = ff2 - ff1
+    fe32 = ff3 - ff2
+    r21_q = fh2 / fh1
+    r32_q = fh3 / fh2
+
+    # Case 1: exact uniform refinement ratio r21 == r32 -> exact rational closed form!
+    # GCI_fine_abs = Fs * (f2 - f1)^2 / (|f3 - f2| - |f2 - f1|)
+    if r21_q == r32_q:
+        denom_q = abs(fe32) - abs(fe21)
+        if denom_q <= 0 or fe21 == 0 or (fe21 > 0) != (fe32 > 0):
+            raise ValueError("Uniform-ratio GCI triplet is not monotonically convergent")
+        gci_q = ffs * (fe21 * fe21) / denom_q
+        u_um = _ceil_fraction(gci_q * length_to_um)
+        with localcontext() as ctx:
+            ctx.prec = 80
+            ctx.rounding = ROUND_CEILING
+            gci_dec = Decimal(gci_q.numerator) / Decimal(gci_q.denominator)
+        return u_um, gci_dec
+
+    # Case 2: general non-uniform ratio -> solve exact Celik/Roache fixed-point equation in 80-digit Decimal,
+    # certify a strict lower bound p_lo on p (verifying monotone residual sign), then evaluate
+    # GCI(p_lo) = Fs * |e21| / (r21^p_lo - 1) with ROUND_CEILING!
+    with localcontext() as ctx:
+        ctx.prec = 80
+        de21 = abs(f2 - f1)
+        de32 = abs(f3 - f2)
+        if de21 <= 0 or de32 <= 0 or ((f2 - f1) > 0) != ((f3 - f2) > 0):
+            raise ValueError("Non-uniform GCI triplet is not monotonically convergent")
+        dr21 = h2 / h1
+        dr32 = h3 / h2
+        lnr21 = dr21.ln()
+        lnr32 = dr32.ln()
+        ratio_e = de32 / de21
+        p = (ratio_e.ln()) / lnr21
+        for _ in range(200):
+            r21p = (p * lnr21).exp()
+            r32p = (p * lnr32).exp()
+            if r21p <= 1 or r32p <= 1:
+                raise ValueError("Non-uniform GCI order iteration left p > 0 domain")
+            q_val = ((r21p - Decimal(1)) / (r32p - Decimal(1))).ln()
+            p_next = (ratio_e.ln() + q_val) / lnr21
+            if abs(p_next - p) <= Decimal("1e-65") * max(Decimal(1), abs(p_next)):
+                p = p_next
+                break
+            p = p_next
+        if p <= 0:
+            raise ValueError("Non-uniform GCI converged to non-positive order p")
+        # Certify strict lower bound p_lo < p via residual g(x) = (r32^x - 1)/(r21^x - 1) - |e32|/|e21|.
+        # For r32 > r21, g(x) is strictly increasing (so g(p_lo) <= 0 => p_lo <= p);
+        # for r32 < r21, g(x) is strictly decreasing (so g(p_lo) >= 0 => p_lo <= p).
+        step_eps = Decimal("1e-50") * max(Decimal(1), p)
+        p_lo = p - step_eps
+        for _ in range(20):
+            if p_lo <= 0:
+                raise ValueError("Could not certify positive lower bound p_lo on observed order")
+            g_lo = (((p_lo * lnr32).exp() - Decimal(1)) / ((p_lo * lnr21).exp() - Decimal(1))) - ratio_e
+            if (dr32 > dr21 and g_lo <= 0) or (dr32 < dr21 and g_lo >= 0):
+                break
+            step_eps *= Decimal(10)
+            p_lo = p - step_eps
+        else:
+            raise ValueError("Failed to certify lower bound p_lo on observed order")
+        denom_lo = (p_lo * lnr21).exp() - Decimal(1)
+        if denom_lo <= 0:
+            raise ValueError("Non-positive denominator in certified GCI bound")
+        ctx.rounding = ROUND_CEILING
+        gci_upper = (fs * de21) / denom_lo
+        u_um = _ceil_fraction(Fraction(gci_upper) * length_to_um)
+        return u_um, gci_upper
+
+
 def _load_gci_uncertainty_um(
     gci_report_path: Path,
     length_to_um: Fraction,
@@ -1451,7 +1652,7 @@ def _load_gci_uncertainty_um(
     expected_unit_system: str | None = None,
     expected_qoi_value: Decimal | None = None,
 ) -> tuple[int, bool, str | None]:
-    """Read `gci.py --json` report with lossless Decimal parsing and strict F5/F6/Q2/Q11 verification.
+    """Read `gci.py --json` report with lossless Decimal parsing and strict F5/F6/Q2/Q11/R3-03/R4-03/R4-04 checks.
 
     Returns `(u_num_um, gci_passed, blocker_reason)`.
     """
@@ -1472,17 +1673,19 @@ def _load_gci_uncertainty_um(
     u_frac = Fraction(dec_abs) * length_to_um
     u_um = _ceil_fraction(u_frac)
 
-    # F3: if GCI report declares unit_system, verify exact canonical agreement with expected_unit_system.
+    # F3 / R4-04 (§8.5): check BOTH unit_system and unitSystem at top-level AND in triad_envelope!
     env = data.get("triad_envelope")
-    gci_us_raw = data.get("unit_system") or data.get("unitSystem")
-    if gci_us_raw is None and isinstance(env, Mapping):
-        gci_us_raw = env.get("unit_system") or env.get("unitSystem")
-    if gci_us_raw is not None:
-        gci_us = _canonicalize_unit_system(gci_us_raw, "gci_report.unit_system")
-        if expected_unit_system is not None and gci_us != expected_unit_system:
-            raise ValueError(
-                f"GCI report unit_system ({gci_us!r}) mismatches expected unit_system ({expected_unit_system!r})"
-            )
+    top_us = _extract_unit_system_strict(data, "gci_report")
+    env_us = _extract_unit_system_strict(env, "gci_report.triad_envelope") if isinstance(env, Mapping) else None
+    if top_us is not None and env_us is not None and top_us != env_us:
+        raise ValueError(
+            f"GCI report top-level unit_system ({top_us!r}) conflicts with triad_envelope ({env_us!r})"
+        )
+    gci_us = top_us or env_us
+    if gci_us is not None and expected_unit_system is not None and gci_us != expected_unit_system:
+        raise ValueError(
+            f"GCI report unit_system ({gci_us!r}) mismatches expected unit_system ({expected_unit_system!r})"
+        )
 
     # F5 / Q11: QUALIFIED requires a complete, valid triad_envelope.v1 (bare JSON stays DIAGNOSTIC).
     if not isinstance(env, Mapping):
@@ -1596,21 +1799,25 @@ def _load_gci_uncertainty_um(
     if "exit_code" in data and (isinstance(data["exit_code"], bool) or data["exit_code"] != 0):
         blockers.append(f"gci_report exit_code={data['exit_code']!r} (must be 0)")
 
-    # Q2 / R3-03: independently recompute full 3-grid GCI via gci.gci(h1, f1, h2, f2, h3, f3, ...)
-    #             and verify r21, r32, p, regime, status, qoi_change_21_abs, gci_fine_abs, and f1!
-    d_fs = _as_finite_decimal(data.get("Fs"))
+    # Q2 / R3-03 / R4-03: independently recompute full 3-grid GCI via gci.gci(...) AND exact Fraction /
+    #                     80-digit ROUND_CEILING upper bound from lossless primary decimals!
+    d_fs = _parse_gci_primary_decimal(data, "Fs", blockers)
     d_r21 = _as_finite_decimal(data.get("r21"))
     d_r32 = _as_finite_decimal(data.get("r32"))
     d_p = _as_finite_decimal(data.get("observed_order_p"))
     d_e21 = _as_finite_decimal(data.get("qoi_change_21_abs"))
-    d_h1 = _as_finite_decimal(data.get("h1"))
-    d_h2 = _as_finite_decimal(data.get("h2"))
-    d_h3 = _as_finite_decimal(data.get("h3"))
-    d_f1 = _as_finite_decimal(data.get("f1") if "f1" in data else data.get("f_fine"))
-    d_f2 = _as_finite_decimal(data.get("f2"))
-    d_f3 = _as_finite_decimal(data.get("f3"))
-    d_h4 = _as_finite_decimal(data.get("h4")) if data.get("h4") is not None else None
-    d_f4 = _as_finite_decimal(data.get("f4")) if data.get("f4") is not None else None
+    d_h1 = _parse_gci_primary_decimal(data, "h1", blockers)
+    d_h2 = _parse_gci_primary_decimal(data, "h2", blockers)
+    d_h3 = _parse_gci_primary_decimal(data, "h3", blockers)
+    d_f1 = (
+        _parse_gci_primary_decimal(data, "f1", blockers)
+        if ("f1" in data or "f1_str" in data)
+        else _as_finite_decimal(data.get("f_fine"))
+    )
+    d_f2 = _parse_gci_primary_decimal(data, "f2", blockers)
+    d_f3 = _parse_gci_primary_decimal(data, "f3", blockers)
+    d_h4 = _parse_gci_primary_decimal(data, "h4", blockers) if (data.get("h4") is not None or data.get("h4_str") is not None) else None
+    d_f4 = _parse_gci_primary_decimal(data, "f4", blockers) if (data.get("f4") is not None or data.get("f4_str") is not None) else None
     d_formal = _as_finite_decimal(data.get("formal_order")) if data.get("formal_order") is not None else None
     d_abs_tol = _as_finite_decimal(data.get("abs_tol")) if data.get("abs_tol") is not None else None
     recomputed_abs: Decimal | None = None
@@ -1631,11 +1838,10 @@ def _load_gci_uncertainty_um(
             f"(present={raw_triplet_present})"
         )
     else:
-        # Derive h1, h2, h3 either from explicit (h1, h2, h3) (all 3 required if any is present!)
-        # or from (1, r21, r21 * r32) when no h* keys are present.
         h_present = [k for k in ("h1", "h2", "h3") if k in data and data[k] is not None]
-        if h_present and (d_h1 is None or d_h2 is None or d_h3 is None):
-            blockers.append(f"gci_report has partial mesh sizes (h1, h2, h3): present={h_present}")
+        h_str_present = [k for k in ("h1_str", "h2_str", "h3_str") if k in data and data[k] is not None]
+        if (h_present or h_str_present) and (d_h1 is None or d_h2 is None or d_h3 is None):
+            blockers.append(f"gci_report has partial/missing mesh sizes (h1, h2, h3): present={h_present}")
             use_h = None
         elif d_h1 is not None and d_h2 is not None and d_h3 is not None:
             use_h = (d_h1, d_h2, d_h3)
@@ -1667,7 +1873,7 @@ def _load_gci_uncertainty_um(
                         f"gci_report regime={data['regime']!r} disagrees with recomputed {recomp.get('regime')!r}"
                     )
                 with localcontext() as ctx:
-                    ctx.prec = 50
+                    ctx.prec = 80
                     r21_rec = Decimal(str(recomp["r21"]))
                     r32_rec = Decimal(str(recomp["r32"]))
                     if abs(d_r21 - r21_rec) > max(Decimal("1e-9"), Decimal("1e-5") * r21_rec):
@@ -1702,9 +1908,17 @@ def _load_gci_uncertainty_um(
                                 f"gci_report gci_fine_abs={dec_abs} disagrees with recomputed "
                                 f"3-grid gci_fine_abs={recomputed_abs}"
                             )
-                        # Conservative ceiling: never allow an edited/underestimated gci_fine_abs to shrink u_num_um!
-                        eff_dec_abs = max(dec_abs, recomputed_abs)
-                        u_um = _ceil_fraction(Fraction(eff_dec_abs) * length_to_um)
+                        # R4-03 (§8.6): exact Fraction ceiling (uniform r21==r32) or 80-digit certified upper bound!
+                        try:
+                            exact_u_um, exact_gci_upper = _exact_or_certified_gci_abs_um_ceil(
+                                use_h[0], d_f1, use_h[1], d_f2, use_h[2], d_f3, d_fs, length_to_um
+                            )
+                            recomputed_abs = exact_gci_upper
+                            u_um = max(_ceil_fraction(Fraction(dec_abs) * length_to_um), exact_u_um)
+                        except ValueError as exc:
+                            blockers.append(f"gci_report certified exact upper bound failed: {exc}")
+                            eff_dec_abs = max(dec_abs, recomputed_abs)
+                            u_um = _ceil_fraction(Fraction(eff_dec_abs) * length_to_um)
 
                     d_gci_pct = _as_finite_decimal(data.get("gci_fine_pct"))
                     gci_pct_f = recomp.get("gci_fine_pct")
@@ -1794,15 +2008,12 @@ def _verify_mesh_manifest(
         if exp_cad != m_cad:
             raise ValueError("Explicit cad_sha256 mismatches mesh manifest step_sha256")
 
-    # F3: canonicalize and cross-check unit_system if declared in mesh manifest!
-    man_us_raw = m.get("unit_system") or m.get("unitSystem")
-    man_us: str | None = None
-    if man_us_raw is not None:
-        man_us = _canonicalize_unit_system(man_us_raw, "manifest.unit_system")
-        if expected_unit_system is not None and man_us != expected_unit_system:
-            raise ValueError(
-                f"unit_system mismatch: CLI ({expected_unit_system!r}) != mesh manifest ({man_us!r})"
-            )
+    # F3 / R4-04 (§8.5): check BOTH unit_system and unitSystem aliases and cross-check with CLI!
+    man_us = _extract_unit_system_strict(m, "manifest")
+    if man_us is not None and expected_unit_system is not None and man_us != expected_unit_system:
+        raise ValueError(
+            f"unit_system mismatch: CLI ({expected_unit_system!r}) != mesh manifest ({man_us!r})"
+        )
     return m_cad, man_us
 
 
@@ -1868,8 +2079,12 @@ def extract_clearance_from_solver(
     if is_multi_solver:
         extra_notes.append("multi_solver_unattested_secondary_input")
 
-    # F2: forbid identical nset_a / nset_b in single-file extraction (case-insensitive).
-    if solver_b_path is None and nset_a.strip().upper() == nset_b.strip().upper():
+    # F2 / R4-11 (§8.2): validate ASCII non-whitespace NSET tokens and forbid identical nset_a/nset_b.
+    if not _is_valid_ascii_nset(nset_a) or not _is_valid_ascii_nset(nset_b):
+        raise ValueError(
+            f"nset_a ({nset_a!r}) and nset_b ({nset_b!r}) must be ASCII non-whitespace tokens (0x21..0x7E)"
+        )
+    if solver_b_path is None and nset_a.upper() == nset_b.upper():
         raise ValueError(
             f"nset_a ({nset_a!r}) and nset_b ({nset_b!r}) must refer to distinct node sets"
         )
