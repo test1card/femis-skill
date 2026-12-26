@@ -14,7 +14,10 @@
   "deck_sha256": null,
   "result_path": "model.rth",
   "result_sha256": null,
-  "units": "SI (m, kg, s, K, N, Pa, W)",
+  "units": "SI-m",
+  "_units_enum": ["SI-m", "mm-t-s", "mm-kg-ms"],
+  "revision": null,
+  "mode": "case_01_nominal",
   "case_id": "case_01_nominal",
   "purpose": "absolute_accuracy",
   "basis": {

@@ -144,7 +144,7 @@ Only a corroborated **PASS** exits `0` (`INCONCLUSIVE` = `1`, `REJECT`/`FAIL` = 
 |---|---|
 | [`SKILL.md`](SKILL.md) | Lean playbook router: 3 entry situations, pre-solve material/BC/defeature table, run-note template, 5 checks before relying on a result, visual checkpoints, failure triage. |
 | `references/` ([`references_index.json`](references_index.json)) | **30** domain & solver field-note files loaded on demand (structural/nonlinear, thermal/cryo/radiation, CFD, EM, acoustics/NVH, fracture, fatigue, composites, plasticity, buckling, explicit/crash, coupled processes, topology opt, calibration, ROM/surrogates, V&V/UQ, solver landscape, live/MCP sessions) + generated [`references/provenance-coverage.md`](references/provenance-coverage.md). |
-| `scripts/` | **7** stdlib engineering tools (`gci.py`, `yplus.py`, `units_check.py` with 3D force-balance, table-range, thermal-bounds, load-parity & CAD-mesh parity checks, `extract_solver.py` artifact-first CalculiX/MAPDL extractor, `rainflow.py`, `mac.py`, `hourglass_check.py`), `scripts/run_manifest_template.json`, provenance & eval helpers — covered by **103** test functions in `tests/test_scripts.py` (CI on Python 3.10–3.13). |
+| `scripts/` | **8** stdlib engineering tools (`gci.py`, `yplus.py`, `units_check.py` with 3D force-balance, table-range, thermal-bounds, load-parity, CAD-mesh parity & load-drift vs GCI checks, `extract_solver.py` artifact-first CalculiX/MAPDL extractor emitting `femis.quantity.v1` and `triad_envelope.v1`, `clearance_evidence.py` for `working_clearance_fem.v1`, `rainflow.py`, `mac.py`, `hourglass_check.py`), `scripts/run_manifest_template.json`, provenance & eval helpers — covered by **118** test functions in `tests/test_scripts.py` (CI on Python 3.10–3.13). |
 | [`examples/`](examples/) | Runnable calculator examples (`gci-known-values`, `units-density-corruption`), a text refusal template (`single-mesh-claim-refusal`), and an end-to-end 3D thermal-radiation visual V&V walkthrough (`open-cryostat-thermal-vv`). |
 | [`evals/`](evals/) | **40** frozen offline decision/routing cases (`evals/prompts.json`, including 8 paired `accept`/`withhold` A/B controls and an identical-data comparison-vs-absolute pair), neutral JSON scorer (`scripts/run_skill_evals.py`), and opt-in paired runner (`scripts/live_eval.py`). |
 | Manifests | `skills_index.json`, `references_index.json`, `agents/openai.yaml`, `.claude-plugin/plugin.json`. |
@@ -159,7 +159,7 @@ Only a corroborated **PASS** exits `0` (`INCONCLUSIVE` = `1`, `REJECT`/`FAIL` = 
 
 | Layer | Current status |
 |---|---|
-| Calculators & examples | Automated CI tests (`103` tool test functions + example/metadata/eval tests) on Python 3.10–3.13. |
+| Calculators & examples | Automated CI tests (`118` tool test functions + example/metadata/eval tests) on Python 3.10–3.13. |
 | Router claims | Selected claims mapped in [`references/claims-validation.md`](references/claims-validation.md): 39 `SOURCE-BACKED` and 14 `QUALIFIED` (not an independent audit certificate). |
 | Reference provenance | Partial confidence tagging (`[AUTHOR-VERIFIED]`, `[DOCS-ONLY]`, `[VERIFIED-web]`, `[NEEDS-HW-TEST]`); **14/30** guidance files tagged (`32` `[AUTHOR-VERIFIED]` notes, [`references/provenance-coverage.md`](references/provenance-coverage.md)). Smoke-test untagged automation recipes on your own install first. |
 | Measured agent uplift | Not yet proven end-to-end on a 3D multi-solver benchmark; [`evals/RESULTS.md`](evals/RESULTS.md) records historical text trials and a frozen offline rubric. |

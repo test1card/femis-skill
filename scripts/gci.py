@@ -41,7 +41,7 @@ and uses math.expm1(p * math.log1p((h_coarse - h_fine) / h_fine)) to avoid
 catastrophic cancellation as r -> 1.
 
 Stdlib only. Usage:
-    python gci.py h1 f1 h2 f2 h3 f3 [--formal-order P] [--fs FS] [--grid4 h4 f4] [--abs-tol TOL] [--json]
+    python gci.py h1 f1 h2 f2 h3 f3 [--formal-order P] [--fs FS] [--grid4 h4 f4] [--abs-tol TOL] [--mode MODE] [--revision REV] [--cad-sha256 HEX] [--canonical-status] [--json]
 where (h1,f1) is the FINEST grid. h = representative cell size (or time step);
 f = the QoI on that grid. h1 < h2 < h3 (< h4) (need not be a constant ratio).
 
@@ -54,6 +54,13 @@ import json
 import sys
 from decimal import Decimal, InvalidOperation
 from math import copysign, exp, expm1, isfinite, log, log1p
+from pathlib import Path
+
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+import units_check  # noqa: E402
 
 MIN_RECOMMENDED_RATIO = 1.3
 EQUAL_RATIO_REL_TOL = 0.05
@@ -636,6 +643,115 @@ def _verdict(res):
     return "WARN - observed order lacks independent corroboration."
 
 
+_GCI_TO_CANONICAL_STATUS = {
+    "PASS": "PASS",
+    "FAIL": "FAIL",
+    "REJECT": "FAIL",
+    "WARN": "WARN",
+    "MARGINAL": "WARN",
+    "INCONCLUSIVE": "INCONCLUSIVE",
+    "ERROR": "USAGE_ERROR",
+    "USAGE_ERROR": "USAGE_ERROR",
+}
+
+
+def canonical_triad_status(gci_status: str) -> str:
+    """Map native GCI status to canonical Triad 1.0 §3 status vocabulary."""
+    key = str(gci_status).strip().upper()
+    if key not in _GCI_TO_CANONICAL_STATUS:
+        raise ValueError(f"Unknown GCI status: {gci_status!r}")
+    return _GCI_TO_CANONICAL_STATUS[key]
+
+
+def build_gci_triad_envelope(
+    res: dict,
+    *,
+    mode: str | None = None,
+    revision: str | None = None,
+    cad_sha256: str | None = None,
+    input_sha256: str | None = None,
+    inputs: dict | None = None,
+) -> dict:
+    """Build a strict `triad_envelope.v1` envelope for a GCI convergence result."""
+    if input_sha256 is None:
+        fp_src = inputs if inputs is not None else {
+            "r21": res.get("r21"),
+            "r32": res.get("r32"),
+            "n_grids": res.get("n_grids"),
+            "Fs": res.get("Fs"),
+            "formal_order": res.get("formal_order"),
+            "abs_tol": res.get("abs_tol"),
+            "qoi_change_21_abs": res.get("qoi_change_21_abs"),
+            "grid_span_abs": res.get("grid_span_abs"),
+        }
+        in_sha = units_check.canonical_input_sha256(_json_safe(fp_src))
+    else:
+        in_sha = input_sha256
+
+    native_status = str(res["status"])
+    env_status = canonical_triad_status(native_status)
+    regime = res.get("regime")
+    has_signal = regime not in ("zero_signal", "fine_pair_tied")
+
+    checked = ["refinement_ratio_r_ge_1_3"]
+    skipped: list[str] = []
+
+    if has_signal:
+        checked.append("monotone_convergence_ratio")
+    else:
+        skipped.append("monotone_convergence_ratio")
+
+    if has_signal and res.get("converging") and res.get("order_converged"):
+        checked.append("observed_order_p")
+    else:
+        skipped.append("observed_order_p")
+
+    if res.get("abs_tol") is not None:
+        if has_signal and res.get("valid") and isfinite(res.get("gci_fine_abs", float("nan"))):
+            checked.append("abs_tol_band")
+        else:
+            skipped.append("abs_tol_band")
+    else:
+        if has_signal and res.get("valid") and not res.get("f1_zero") and isfinite(res.get("gci_fine_pct", float("nan"))):
+            checked.append("relative_gci_band")
+        else:
+            skipped.append("relative_gci_band")
+
+    if res.get("formal_order") is not None and res.get("formal_order_consistent") is not None:
+        checked.append("formal_order_corroboration")
+    else:
+        skipped.append("formal_order_corroboration")
+
+    if res.get("four_grid") is not None:
+        checked.append("four_grid_corroboration")
+    else:
+        skipped.append("four_grid_corroboration")
+
+    limitations = list(res.get("warnings") or [])
+    if env_status != native_status:
+        limitations.append(
+            f"native GCI status '{native_status}' normalized to canonical triad_envelope status '{env_status}'"
+        )
+    if cad_sha256 is None:
+        limitations.append("cad_sha256 not bound")
+    if revision is None:
+        limitations.append("revision not declared")
+    if not mode:
+        limitations.append("operating mode not declared")
+
+    return units_check.build_triad_envelope(
+        check_type="gci_convergence",
+        status=env_status,
+        input_sha256=in_sha,
+        checked_items=checked,
+        skipped_checks=skipped,
+        open_limitations=limitations,
+        cad_sha256=cad_sha256,
+        revision=revision,
+        modes_checked=[mode.strip()] if (isinstance(mode, str) and mode.strip()) else (),
+    )
+
+
 def _json_safe(obj):
     """Replace NaN/Inf floats with None for strict RFC 8259 JSON serialization."""
     if isinstance(obj, float):
@@ -658,18 +774,28 @@ def _parse_cli(argv):
     f4 = None
     abs_tol = None
     as_json = False
+    canonical_status_flag = False
+    mode = None
+    revision = None
+    cad_sha256 = None
     seen: set[str] = set()
     i = 0
     while i < len(argv):
         tok = argv[i]
         if tok in ("-h", "--help"):
             raise ValueError("Pass -h/--help alone to display usage.")
-        if tok in ("--json", "--formal-order", "--fs", "--abs-tol", "--grid4"):
+        if tok in (
+            "--json", "--canonical-status", "--formal-order", "--fs", "--abs-tol", "--grid4",
+            "--mode", "--revision", "--cad-sha256",
+        ):
             if tok in seen:
                 raise ValueError(f"Duplicate option: {tok}")
             seen.add(tok)
         if tok == "--json":
             as_json = True
+            i += 1
+        elif tok == "--canonical-status":
+            canonical_status_flag = True
             i += 1
         elif tok == "--formal-order":
             if i + 1 >= len(argv):
@@ -692,6 +818,25 @@ def _parse_cli(argv):
             h4 = _parse_decimal_arg(argv[i + 1])
             f4 = _parse_decimal_arg(argv[i + 2])
             i += 3
+        elif tok == "--mode":
+            if i + 1 >= len(argv) or argv[i + 1].startswith("-"):
+                raise ValueError("--mode requires a non-option value.")
+            mode = argv[i + 1].strip()
+            if not mode:
+                raise ValueError("--mode must be non-empty.")
+            i += 2
+        elif tok == "--revision":
+            if i + 1 >= len(argv) or argv[i + 1].startswith("-"):
+                raise ValueError("--revision requires a non-option value.")
+            revision = argv[i + 1].strip()
+            if not revision:
+                raise ValueError("--revision must be non-empty.")
+            i += 2
+        elif tok == "--cad-sha256":
+            if i + 1 >= len(argv) or argv[i + 1].startswith("-"):
+                raise ValueError("--cad-sha256 requires a 64-hex SHA-256 digest.")
+            cad_sha256 = units_check.validate_sha256(argv[i + 1], "--cad-sha256", allow_none=False)
+            i += 2
         elif tok.startswith("--"):
             raise ValueError(f"Unknown option: {tok}")
         else:
@@ -699,19 +844,20 @@ def _parse_cli(argv):
             i += 1
     if len(positionals) != 6:
         raise ValueError("Expected 6 positional numbers: h1 f1 h2 f2 h3 f3.")
-    return positionals, Fs, formal_order, h4, f4, abs_tol, as_json
+    return positionals, Fs, formal_order, h4, f4, abs_tol, as_json, canonical_status_flag, mode, revision, cad_sha256
 
 
 def main(argv):
     if not argv:
         print(__doc__)
         return 2
+    want_canonical = "--canonical-status" in argv
     try:
         parsed = _parse_cli(argv)
         if parsed is None:
             print(__doc__)
             return 0
-        positionals, Fs, formal_order, h4, f4, abs_tol, as_json = parsed
+        positionals, Fs, formal_order, h4, f4, abs_tol, as_json, canonical_status_flag, mode, revision, cad_sha256 = parsed
         h1, f1, h2, f2, h3, f3 = positionals
         res = gci(
             h1, f1, h2, f2, h3, f3,
@@ -719,7 +865,29 @@ def main(argv):
         )
     except ValueError as e:
         if "--json" in argv:
-            print(json.dumps({"status": "ERROR", "error": str(e), "exit_code": 2}))
+            err_env = units_check.build_triad_envelope(
+                check_type="gci_convergence",
+                status="USAGE_ERROR",
+                input_sha256=units_check.canonical_input_sha256({"argv": list(argv)}),
+                checked_items=[],
+                skipped_checks=[
+                    "refinement_ratio_r_ge_1_3",
+                    "monotone_convergence_ratio",
+                    "observed_order_p",
+                    "relative_gci_band",
+                    "formal_order_corroboration",
+                    "four_grid_corroboration",
+                ],
+                open_limitations=[str(e)],
+            )
+            print(json.dumps({
+                "status": "USAGE_ERROR" if want_canonical else "ERROR",
+                "gci_status": "ERROR",
+                "canonical_status": "USAGE_ERROR",
+                "error": str(e),
+                "exit_code": 2,
+                "triad_envelope": err_env,
+            }, indent=2, allow_nan=False))
         else:
             print(f"error: {e}")
         return 2
@@ -729,7 +897,31 @@ def main(argv):
     exit_code = EXIT_CODES[status]
 
     if as_json:
-        payload = _json_safe({**res, "verdict": verdict, "exit_code": exit_code})
+        envelope = build_gci_triad_envelope(
+            res,
+            mode=mode,
+            revision=revision,
+            cad_sha256=cad_sha256,
+            inputs={
+                "h1": str(h1), "f1": str(f1),
+                "h2": str(h2), "f2": str(f2),
+                "h3": str(h3), "f3": str(f3),
+                "h4": str(h4) if h4 is not None else None,
+                "f4": str(f4) if f4 is not None else None,
+                "Fs": str(Fs),
+                "formal_order": str(formal_order) if formal_order is not None else None,
+                "abs_tol": str(abs_tol) if abs_tol is not None else None,
+            },
+        )
+        payload = _json_safe({
+            **res,
+            "status": envelope["status"] if canonical_status_flag else res["status"],
+            "gci_status": res["status"],
+            "canonical_status": envelope["status"],
+            "verdict": verdict,
+            "exit_code": exit_code,
+            "triad_envelope": envelope,
+        })
         print(json.dumps(payload, indent=2, allow_nan=False))
         return exit_code
 

@@ -12,17 +12,18 @@
   "references_index": "references_index.json",
   "reference_count": 31,
   "scripts": [
-    { "file": "scripts/extract_solver.py", "summary": "Artifact-first provenance-tagged extractor for CalculiX (.dat/.inp/.sta/.log) and Ansys MAPDL (.out/.err) outputs with built-in load, mass, heat, buckling, modal, and thermal-bounds checks." },
-    { "file": "scripts/gci.py", "summary": "Grid Convergence Index (GCI) — Roache / ASME V&V 20 / Celik et al. 2008, with expm1 precision, absolute band (--abs-tol), --json, fail-closed exit codes, --formal-order, and 4-grid check." },
+    { "file": "scripts/clearance_evidence.py", "summary": "Cross-disciplinary FEM working-clearance evidence builder (`working_clearance_fem.v1`) with exact micrometer integer bounds, `triad_envelope.v1`, and fail-closed `agent_assumption` blocking." },
+    { "file": "scripts/extract_solver.py", "summary": "Artifact-first provenance-tagged extractor for CalculiX (.dat/.inp/.sta/.log) and Ansys MAPDL (.out/.err) outputs emitting `femis.quantity.v1`, per-(step,increment,time) heat balances, top-level status, and `triad_envelope.v1`." },
+    { "file": "scripts/gci.py", "summary": "Grid Convergence Index (GCI) — Roache / ASME V&V 20 / Celik et al. 2008, with expm1 precision, absolute band (--abs-tol), --json with `triad_envelope.v1`, fail-closed exit codes, --formal-order, and 4-grid check." },
     { "file": "scripts/hourglass_check.py", "summary": "Explicit-dynamics energy-quality gate (hourglass / energy balance / KE, finite & zero-IE guards)." },
     { "file": "scripts/mac.py", "summary": "Modal Assurance Criterion (MAC) and Coordinate MAC (COMAC) for mode-shape correlation." },
     { "file": "scripts/provenance_coverage.py", "summary": "Generate and check provenance-tag coverage across references/*.md." },
     { "file": "scripts/rainflow.py", "summary": "ASTM E1049 rainflow cycle counting for fatigue post-processing." },
     { "file": "scripts/run_skill_evals.py", "summary": "Validate cases and score neutral structured decisions and named quantities with units." },
     { "file": "scripts/live_eval.py", "summary": "Optional paired text comparison over evals/prompts.json with raw responses, token usage and timing." },
-    { "file": "scripts/units_check.py", "summary": "Consistent-units, 1g mass, 3D force-equilibrium, property-table range, steady thermal bounds, applied-load parity, and CAD-to-mesh revision parity checks for FE models." },
+    { "file": "scripts/units_check.py", "summary": "Consistent-units, 1g mass, 3D force-equilibrium, property-table range, steady thermal bounds, applied-load parity, CAD-to-mesh revision parity, load-drift vs GCI contamination check, and `triad_envelope.v1` builder." },
     { "file": "scripts/yplus.py", "summary": "y+ first-cell-height estimator for wall-bounded CFD meshing." }
   ],
   "evals": { "file": "evals/prompts.json", "cases": 40, "runner": "scripts/run_skill_evals.py" },
-  "tests": { "file": "tests/test_scripts.py", "checks": 103 }
+  "tests": { "file": "tests/test_scripts.py", "checks": 118 }
 }

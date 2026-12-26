@@ -20,6 +20,7 @@ import os
 import re
 import sys
 import tempfile
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -31,41 +32,277 @@ if str(_SCRIPT_DIR) not in sys.path:
 import units_check  # noqa: E402
 
 SCHEMA_VERSION = "femis.solver_evidence.v1"
+QUANTITY_SCHEMA_VERSION = "femis.quantity.v1"
+
+_OPTIONAL_AUDIT_GATES = (
+    "load_parity",
+    "model_mass_parity",
+    "heat_balance",
+    "buckling_margin",
+    "modal_min_freq",
+    "thermal_bounds",
+)
+
+# Exact scale factors to Triad 1.0 §4 canonical physical units (mirrors EngCert/Core/Units.lean).
+_UNIT_SYSTEM_CONVERSIONS: dict[str, dict[str, tuple[float, str]]] = {
+    "SI-m": {
+        "force": (1.0, "N"),
+        "heat": (1.0, "W"),
+        "mass": (1.0, "kg"),
+        "freq": (1.0, "Hz"),
+    },
+    "mm-t-s": {
+        "force": (1.0, "N"),
+        "heat": (1.0, "mW"),
+        "mass": (1000.0, "kg"),
+        "freq": (1.0, "Hz"),
+    },
+    "mm-kg-ms": {
+        "force": (1000.0, "N"),
+        "heat": (1000.0, "W"),
+        "mass": (1.0, "kg"),
+        "freq": (1000.0, "Hz"),
+    },
+}
 
 _FLOAT_RE = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[EeDd][+-]?\d+)?"
+_FULL_FLOAT_RE = re.compile(r"^" + _FLOAT_RE + r"$")
 _NUM_RE = re.compile(_FLOAT_RE)
+_NONFINITE_TOK_RE = re.compile(r"(?<![A-Za-z0-9_])[+-]?(?:nan|inf(?:inity)?)(?![A-Za-z0-9_])", re.IGNORECASE)
 
-# CalculiX .dat patterns
+# CalculiX .dat patterns (capture raw trailing token so NaN/Inf/truncated exponents are caught!)
 _CCX_STEP_RE = re.compile(r"^\s*S\s+T\s+E\s+P\s+(\d+)\s*$")
 _CCX_INC_RE = re.compile(r"^\s*INCREMENT\s+(\d+)\s*$")
 _CCX_FORCE_RE = re.compile(
-    r"^\s*total\s+force\s*\(\s*fx\s*,\s*fy\s*,\s*fz\s*\)\s+for\s+set\s+(\S+)\s+and\s+time\s+(" + _FLOAT_RE + r")",
+    r"^\s*total\s+force\s*\(\s*fx\s*,\s*fy\s*,\s*fz\s*\)\s+for\s+set\s+(\S+)\s+and\s+time\s+(\S+)",
     re.IGNORECASE,
 )
 _CCX_HEAT_RE = re.compile(
-    r"^\s*total\s+heat\s+generation\s+for\s+set\s+(\S+)\s+and\s+time\s+(" + _FLOAT_RE + r")",
+    r"^\s*total\s+heat\s+generation\s+for\s+set\s+(\S+)\s+and\s+time\s+(\S+)",
     re.IGNORECASE,
 )
 _CCX_TEMP_HDR_RE = re.compile(
-    r"^\s*temperatures\s+for\s+set\s+(\S+)\s+and\s+time\s+(" + _FLOAT_RE + r")",
+    r"^\s*temperatures\s+for\s+set\s+(\S+)\s+and\s+time\s+(\S+)",
     re.IGNORECASE,
 )
 
-# MAPDL .out patterns
-_MAPDL_MASS_RE = re.compile(r"^\s*TOTAL\s+MASS\s*=\s*(" + _FLOAT_RE + r")", re.IGNORECASE)
+# MAPDL .out patterns (capture raw token so NaN/Inf/truncated exponents trigger parse_errors!)
+_MAPDL_MASS_RE = re.compile(r"^\s*TOTAL\s+MASS\s*=\s*(\S+)", re.IGNORECASE)
 _MAPDL_WARN_RE = re.compile(r"NUMBER\s+OF\s+WARNING\s+MESSAGES\s+ENCOUNTERED\s*=\s*(\d+)", re.IGNORECASE)
 _MAPDL_ERR_RE = re.compile(r"NUMBER\s+OF\s+ERROR\s+MESSAGES\s+ENCOUNTERED\s*=\s*(\d+)", re.IGNORECASE)
 _MAPDL_FSUM_GET_RE = re.compile(
-    r"^\s*\*GET\s+\S+\s+FROM\s+FSUM\s+ITEM=ITEM\s+(FX|FY|FZ|HEAT)\s+VALUE=\s*(" + _FLOAT_RE + r")",
+    r"^\s*\*GET\s+\S+\s+FROM\s+FSUM\s+ITEM=ITEM\s+(FX|FY|FZ|HEAT)\s+VALUE=\s*(\S+)",
     re.IGNORECASE,
 )
 _MAPDL_FREQ_GET_RE = re.compile(
-    r"^\s*\*GET\s+\S+\s+FROM\s+ACTI\s+ITEM=SET\s+FREQ\s+VALUE=\s*(" + _FLOAT_RE + r")",
+    r"^\s*\*GET\s+\S+\s+FROM\s+ACTI\s+ITEM=SET\s+FREQ\s+VALUE=\s*(\S+)",
     re.IGNORECASE,
 )
 _MAPDL_VERSION_RE = re.compile(r"\|\s*(Ansys\s+MAPDL[^|]+?)\s*\|")
 _MAPDL_ANALYSIS_RE = re.compile(r"^\s*Analysis\s+Type:\s*(.+?)\s*$")
 _MAPDL_TITLE_RE = re.compile(r"^\s*Title:\s*(.+?)\s*$")
+_MAPDL_STEP_SUBSTEP_RE = re.compile(
+    r"LOAD\s+STEP\s*=\s*(\d+)(?:.*?SUBSTEP\s*=\s*(\d+))?",
+    re.IGNORECASE,
+)
+_MAPDL_SUBSTEP_ONLY_RE = re.compile(r"(?:^|[\s,])SUBSTEP\s*=\s*(\d+)", re.IGNORECASE)
+_MAPDL_WALLCLOCK_RE = re.compile(r"\bCP\s*=\s*\S+.*?\bTIME\s*=\s*\d{1,2}:\d{2}:\d{2}\b", re.IGNORECASE)
+_MAPDL_TIME_RE = re.compile(
+    r"(?:^|[\s,])TIME(?:/FREQUENCY)?\s*=\s*([^\s,]*)",
+    re.IGNORECASE,
+)
+
+
+def _norm_time(val: float | None) -> float | None:
+    if val is None:
+        return None
+    fv = float(val)
+    if not math.isfinite(fv):
+        return None
+    return 0.0 if fv == 0.0 else fv
+
+
+def _try_parse_finite_float(tok: str) -> float | None:
+    s = tok.strip()
+    if not _FULL_FLOAT_RE.fullmatch(s):
+        return None
+    try:
+        v = _parse_float(s)
+    except ValueError:
+        return None
+    return v if math.isfinite(v) else None
+
+
+def _try_parse_exact_time(tok: str) -> tuple[float, str] | None:
+    """Parse a timestamp strictly into `(float_val, exact_decimal_key)`.
+
+    Rejects non-finite, malformed, overflowing, AND underflowing-to-zero nonzero tokens
+    so `1.00000000000000001` vs `1` or `1e-999` vs `2e-999` never collide silently.
+    """
+    s = tok.strip()
+    if not _FULL_FLOAT_RE.fullmatch(s):
+        return None
+    norm_s = s.replace("D", "E").replace("d", "e")
+    try:
+        dec = Decimal(norm_s)
+    except InvalidOperation:
+        return None
+    if not dec.is_finite():
+        return None
+    fv = float(dec)
+    if not math.isfinite(fv):
+        return None
+    if dec != 0 and fv == 0.0:
+        return None  # underflow to float64 zero would collapse distinct timestamps
+    if dec == 0:
+        return 0.0, "0"
+    dec_norm = dec.normalize()
+    return (0.0 if fv == 0.0 else fv), format(dec_norm, "f") if abs(dec_norm.adjusted()) < 18 else str(dec_norm)
+
+
+def _record_time_key(rec: dict[str, Any]) -> str | None:
+    if rec.get("time_key") is not None:
+        return str(rec["time_key"])
+    tm = _norm_time(rec.get("time"))
+    if tm is None:
+        return None
+    return "0" if tm == 0.0 else str(Decimal(str(tm)).normalize())
+
+
+def _analyze_heat_flows_by_step(
+    heat_flows: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], bool, list[str], int | None]:
+    """Group heat flows strictly by (step, increment, time) — never sum across steps/times.
+
+    Returns `(by_step, mismatch, diagnostics, final_group_idx)` where `final_group_idx`
+    always identifies the authoritative snapshot matching `heat_flows[-1]`.
+    """
+    if not heat_flows:
+        return [], False, [], None
+
+    groups_order: list[tuple[int | None, int | None, str | None]] = []
+    groups: dict[tuple[int | None, int | None, str | None], list[dict[str, Any]]] = {}
+    times_by_step_inc: dict[tuple[int | None, int | None], list[str | None]] = {}
+
+    diagnostics: list[str] = []
+    mismatch = False
+    prev_key: tuple[int | None, int | None, str | None] | None = None
+    seen_closed_keys: set[tuple[int | None, int | None, str | None]] = set()
+    has_meta_count = 0
+    no_meta_count = 0
+
+    for rec in heat_flows:
+        st = rec.get("step")
+        inc = rec.get("increment")
+        tkey = _record_time_key(rec)
+        key = (st, inc, tkey)
+        if st is None and inc is None and tkey is None:
+            no_meta_count += 1
+        else:
+            has_meta_count += 1
+
+        if prev_key is not None and key != prev_key:
+            seen_closed_keys.add(prev_key)
+            if key in seen_closed_keys:
+                mismatch = True
+                diagnostics.append(
+                    f"Non-contiguous/interleaved heat-flow snapshot {key} reappeared after another snapshot."
+                )
+        prev_key = key
+
+        if key not in groups:
+            groups_order.append(key)
+            groups[key] = []
+        groups[key].append(rec)
+        si_key = (st, inc)
+        t_list = times_by_step_inc.setdefault(si_key, [])
+        if tkey not in t_list:
+            t_list.append(tkey)
+
+    if has_meta_count > 0 and no_meta_count > 0:
+        mismatch = True
+        diagnostics.append(
+            "Mixed heat-flow records with and without (step, increment, time) metadata; refusing to merge."
+        )
+
+    # 1. Record informational diagnostic if multiple distinct times share one (step, increment)
+    #    (strictly separated by (step, increment, time_key); becomes a hard mismatch below if port sets differ).
+    for (st, inc), t_list in times_by_step_inc.items():
+        if len(t_list) > 1:
+            diagnostics.append(
+                f"Multiple distinct heat-flow timestamps {t_list} inside (step={st}, increment={inc}); "
+                "grouped strictly by (step, increment, time) without summing across times."
+            )
+
+    last_rec = heat_flows[-1]
+    final_key = (last_rec.get("step"), last_rec.get("increment"), _record_time_key(last_rec))
+
+    by_step: list[dict[str, Any]] = []
+    all_named_sets: set[str] = set()
+    final_group_idx: int | None = None
+    for idx, key in enumerate(groups_order):
+        st, inc, tkey = key
+        recs = groups[key]
+        tm_float = _norm_time(recs[0].get("time"))
+        seen_sets: set[str] = set()
+        dup_sets: list[str] = []
+        ports: list[dict[str, Any]] = []
+        for r in recs:
+            sname = str(r.get("set", ""))
+            key_set = sname or "<unnamed>"
+            if key_set in seen_sets:
+                if key_set not in dup_sets:
+                    dup_sets.append(key_set)
+            seen_sets.add(key_set)
+            if sname and sname != "FSUM":
+                all_named_sets.add(sname)
+            ports.append({
+                "set": sname,
+                "heat_flow": float(r["heat_flow"]),
+                "line": r.get("line"),
+            })
+        if dup_sets:
+            mismatch = True
+            diagnostics.append(
+                f"Duplicate/ambiguous heat-flow port records {dup_sets} within "
+                f"(step={st}, increment={inc}, time={tkey}); refusing to double-count."
+            )
+        net_q = sum(p["heat_flow"] for p in ports)
+        if not math.isfinite(net_q):
+            mismatch = True
+            diagnostics.append(
+                f"Non-finite aggregate net_heat_flow overflow within (step={st}, increment={inc}, time={tkey})."
+            )
+            net_q_val: float | None = None
+        else:
+            net_q_val = net_q
+        by_step.append({
+            "step": st,
+            "increment": inc,
+            "time": tm_float,
+            "time_key": tkey,
+            "net_heat_flow": net_q_val,
+            "port_count": len(ports),
+            "ports": ports,
+            "duplicate_sets": dup_sets,
+            "lines": [p["line"] for p in ports if p["line"] is not None],
+        })
+        if key == final_key:
+            final_group_idx = idx
+
+    # 2. Detect missing named ports at the authoritative final snapshot compared to earlier steps/times
+    if len(by_step) > 1 and all_named_sets and final_group_idx is not None:
+        f_entry = by_step[final_group_idx]
+        final_sets = {p["set"] for p in f_entry["ports"] if p["set"] and p["set"] != "FSUM"}
+        missing_at_final = sorted(all_named_sets - final_sets)
+        if missing_at_final:
+            mismatch = True
+            diagnostics.append(
+                f"Final heat-flow snapshot (step={f_entry['step']}, increment={f_entry['increment']}, "
+                f"time={f_entry['time']}) is missing ports seen at other steps/times: {missing_at_final}."
+            )
+
+    return by_step, mismatch, diagnostics, final_group_idx
 
 
 def _parse_float(tok: str) -> float:
@@ -257,13 +494,25 @@ def extract_ccx(dat_path: Path, *, include_siblings: bool = True) -> dict[str, A
     pending: dict[str, Any] | None = None
     section: str | None = None
     cur_temp_block: dict[str, Any] | None = None
+    parse_errors = 0
+    parse_diagnostics: list[str] = []
+
+    def _abandon_pending(reason: str) -> None:
+        nonlocal pending, parse_errors
+        if pending is not None:
+            parse_errors += 1
+            parse_diagnostics.append(reason)
+            pending = None
 
     with dat_path.open("r", encoding="utf-8", errors="replace") as fh:
         for lineno, raw in enumerate(fh, 1):
             s = raw.strip()
 
+            # Check section/record headers FIRST so a malformed/NaN pending record
+            # can NEVER steal numbers from a following header line.
             m_step = _CCX_STEP_RE.match(raw)
             if m_step:
+                _abandon_pending(f"Incomplete pending record before STEP header at line {lineno}.")
                 step = int(m_step.group(1))
                 section = None
                 cur_temp_block = None
@@ -271,7 +520,98 @@ def extract_ccx(dat_path: Path, *, include_siblings: bool = True) -> dict[str, A
 
             m_inc = _CCX_INC_RE.match(raw)
             if m_inc:
+                _abandon_pending(f"Incomplete pending record before INCREMENT header at line {lineno}.")
                 inc = int(m_inc.group(1))
+                section = None
+                cur_temp_block = None
+                continue
+
+            m_f = _CCX_FORCE_RE.match(raw)
+            if m_f:
+                _abandon_pending(f"Incomplete pending record before force header at line {lineno}.")
+                tm_pair = _try_parse_exact_time(m_f.group(2))
+                section = None
+                cur_temp_block = None
+                if tm_pair is None:
+                    parse_errors += 1
+                    parse_diagnostics.append(f"Malformed/non-finite timestamp in force header at line {lineno}: {m_f.group(2)!r}.")
+                else:
+                    tm_f, tm_k = tm_pair
+                    pending = {
+                        "kind": "force",
+                        "step": step,
+                        "increment": inc,
+                        "set": m_f.group(1),
+                        "time": tm_f,
+                        "time_key": tm_k,
+                    }
+                continue
+
+            m_q = _CCX_HEAT_RE.match(raw)
+            if m_q:
+                _abandon_pending(f"Incomplete pending record before heat header at line {lineno}.")
+                tm_pair = _try_parse_exact_time(m_q.group(2))
+                section = None
+                cur_temp_block = None
+                if tm_pair is None:
+                    parse_errors += 1
+                    parse_diagnostics.append(f"Malformed/non-finite timestamp in heat header at line {lineno}: {m_q.group(2)!r}.")
+                else:
+                    tm_f, tm_k = tm_pair
+                    pending = {
+                        "kind": "heat",
+                        "step": step,
+                        "increment": inc,
+                        "set": m_q.group(1),
+                        "time": tm_f,
+                        "time_key": tm_k,
+                    }
+                continue
+
+            m_t = _CCX_TEMP_HDR_RE.match(raw)
+            if m_t:
+                _abandon_pending(f"Incomplete pending record before temperature header at line {lineno}.")
+                tm_pair = _try_parse_exact_time(m_t.group(2))
+                if tm_pair is None:
+                    parse_errors += 1
+                    parse_diagnostics.append(f"Malformed/non-finite timestamp in temperature header at line {lineno}: {m_t.group(2)!r}.")
+                    section = None
+                    cur_temp_block = None
+                else:
+                    tm_f, tm_k = tm_pair
+                    cur_temp_block = {
+                        "step": step,
+                        "increment": inc,
+                        "set": m_t.group(1),
+                        "time": tm_f,
+                        "time_key": tm_k,
+                        "min": None,
+                        "max": None,
+                        "count": 0,
+                        "line": lineno,
+                    }
+                    temp_blocks.append(cur_temp_block)
+                    section = "TEMPS"
+                continue
+
+            if "E I G E N V A L U E   O U T P U T" in raw:
+                _abandon_pending(f"Incomplete pending record before EIGENVALUE header at line {lineno}.")
+                section = "EIGEN"
+                cur_temp_block = None
+                continue
+            if "B U C K L I N G   F A C T O R   O U T P U T" in raw:
+                _abandon_pending(f"Incomplete pending record before BUCKLING header at line {lineno}.")
+                section = "BUCKLE"
+                cur_temp_block = None
+                continue
+            if "T O T A L   E F F E C T I V E   M A S S" in raw:
+                _abandon_pending(f"Incomplete pending record before TOTAL EFFECTIVE MASS header at line {lineno}.")
+                section = None
+                cur_temp_block = None
+                pending = {"kind": "total_mass"}
+                continue
+            if "P A R T I C I P A T I O N   F A C T O R S" in raw or "E F F E C T I V E   M O D A L   M A S S" in raw:
+                _abandon_pending(f"Incomplete pending record before modal-mass header at line {lineno}.")
                 section = None
                 cur_temp_block = None
                 continue
@@ -279,36 +619,62 @@ def extract_ccx(dat_path: Path, *, include_siblings: bool = True) -> dict[str, A
             if pending is not None:
                 if not s:
                     continue
-                nums = [_parse_float(x) for x in _NUM_RE.findall(s)]
                 kind = pending["kind"]
-                if kind == "force" and len(nums) >= 3:
-                    fx, fy, fz = nums[0], nums[1], nums[2]
-                    reactions.append({
-                        "step": pending["step"],
-                        "increment": pending["increment"],
-                        "set": pending["set"],
-                        "time": pending["time"],
-                        "fx": fx,
-                        "fy": fy,
-                        "fz": fz,
-                        "magnitude": math.sqrt(fx * fx + fy * fy + fz * fz),
-                        "line": lineno,
-                    })
+                if kind == "total_mass" and ("COMPONENT" in s.upper() or "ROTATION" in s.upper()):
+                    continue
+                toks = s.split()
+                parsed_vals = [_try_parse_finite_float(t) for t in toks]
+                if not toks or any(v is None for v in parsed_vals):
+                    parse_errors += 1
+                    parse_diagnostics.append(f"Malformed or non-finite numeric token in {kind} record at line {lineno}: {s!r}")
                     pending = None
                     continue
-                if kind == "heat" and len(nums) >= 1:
-                    heat_flows.append({
-                        "step": pending["step"],
-                        "increment": pending["increment"],
-                        "set": pending["set"],
-                        "time": pending["time"],
-                        "heat_flow": nums[0],
-                        "line": lineno,
-                    })
-                    pending = None
+                nums = [v for v in parsed_vals if v is not None]
+                if kind == "force":
+                    if len(nums) == 3:
+                        fx, fy, fz = nums[0], nums[1], nums[2]
+                        mag = math.hypot(fx, fy, fz)
+                        if not math.isfinite(mag):
+                            parse_errors += 1
+                            parse_diagnostics.append(f"Reaction magnitude overflow at line {lineno}.")
+                        else:
+                            reactions.append({
+                                "step": pending["step"],
+                                "increment": pending["increment"],
+                                "set": pending["set"],
+                                "time": pending["time"],
+                                "time_key": pending["time_key"],
+                                "fx": fx,
+                                "fy": fy,
+                                "fz": fz,
+                                "magnitude": mag,
+                                "line": lineno,
+                            })
+                        pending = None
+                    else:
+                        parse_errors += 1
+                        parse_diagnostics.append(f"Malformed force data line at line {lineno}: {s!r}")
+                        pending = None
+                    continue
+                if kind == "heat":
+                    if len(nums) == 1:
+                        heat_flows.append({
+                            "step": pending["step"],
+                            "increment": pending["increment"],
+                            "set": pending["set"],
+                            "time": pending["time"],
+                            "time_key": pending["time_key"],
+                            "heat_flow": nums[0],
+                            "line": lineno,
+                        })
+                        pending = None
+                    else:
+                        parse_errors += 1
+                        parse_diagnostics.append(f"Malformed heat-flow data line at line {lineno}: {s!r}")
+                        pending = None
                     continue
                 if kind == "total_mass":
-                    if len(nums) >= 6:
+                    if len(nums) == 6:
                         total_effective_mass = {
                             "mass_x": nums[0],
                             "mass_y": nums[1],
@@ -320,104 +686,53 @@ def extract_ccx(dat_path: Path, *, include_siblings: bool = True) -> dict[str, A
                         }
                         pending = None
                         continue
-                    # Skip header line like "X-COMPONENT Y-COMPONENT ..."
+                    parse_errors += 1
+                    parse_diagnostics.append(f"Malformed total_effective_mass line at line {lineno}: {s!r}")
+                    pending = None
                     continue
-
-            m_f = _CCX_FORCE_RE.match(raw)
-            if m_f:
-                pending = {
-                    "kind": "force",
-                    "step": step,
-                    "increment": inc,
-                    "set": m_f.group(1),
-                    "time": _parse_float(m_f.group(2)),
-                }
-                section = None
-                cur_temp_block = None
-                continue
-
-            m_q = _CCX_HEAT_RE.match(raw)
-            if m_q:
-                pending = {
-                    "kind": "heat",
-                    "step": step,
-                    "increment": inc,
-                    "set": m_q.group(1),
-                    "time": _parse_float(m_q.group(2)),
-                }
-                section = None
-                cur_temp_block = None
-                continue
-
-            m_t = _CCX_TEMP_HDR_RE.match(raw)
-            if m_t:
-                cur_temp_block = {
-                    "step": step,
-                    "increment": inc,
-                    "set": m_t.group(1),
-                    "time": _parse_float(m_t.group(2)),
-                    "min": None,
-                    "max": None,
-                    "count": 0,
-                    "line": lineno,
-                }
-                temp_blocks.append(cur_temp_block)
-                section = "TEMPS"
-                continue
-
-            if "E I G E N V A L U E   O U T P U T" in raw:
-                section = "EIGEN"
-                cur_temp_block = None
-                continue
-            if "B U C K L I N G   F A C T O R   O U T P U T" in raw:
-                section = "BUCKLE"
-                cur_temp_block = None
-                continue
-            if "T O T A L   E F F E C T I V E   M A S S" in raw:
-                section = None
-                cur_temp_block = None
-                pending = {"kind": "total_mass"}
-                continue
-            if "P A R T I C I P A T I O N   F A C T O R S" in raw or "E F F E C T I V E   M O D A L   M A S S" in raw:
-                section = None
-                cur_temp_block = None
-                continue
 
             if section == "EIGEN" and s:
                 parts = s.split()
                 if len(parts) >= 5 and parts[0].isdigit():
-                    try:
+                    vals = [_try_parse_finite_float(parts[j]) for j in (1, 2, 3, 4)]
+                    if any(v is None for v in vals):
+                        parse_errors += 1
+                        parse_diagnostics.append(f"Non-finite eigenvalue entry at line {lineno}.")
+                    else:
                         modes.append({
                             "mode": int(parts[0]),
-                            "eigenvalue": _parse_float(parts[1]),
-                            "freq_rad": _parse_float(parts[2]),
-                            "freq_hz": _parse_float(parts[3]),
-                            "imag_rad": _parse_float(parts[4]),
+                            "eigenvalue": vals[0],
+                            "freq_rad": vals[1],
+                            "freq_hz": vals[2],
+                            "imag_rad": vals[3],
                             "line": lineno,
                         })
-                    except ValueError:
-                        pass
             elif section == "BUCKLE" and s:
                 parts = s.split()
                 if len(parts) >= 2 and parts[0].isdigit():
-                    try:
+                    bf = _try_parse_finite_float(parts[1])
+                    if bf is None:
+                        parse_errors += 1
+                        parse_diagnostics.append(f"Non-finite buckling factor at line {lineno}.")
+                    else:
                         buckling_factors.append({
                             "mode": int(parts[0]),
-                            "buckling_factor": _parse_float(parts[1]),
+                            "buckling_factor": bf,
                             "line": lineno,
                         })
-                    except ValueError:
-                        pass
             elif section == "TEMPS" and cur_temp_block is not None and s:
                 parts = s.split()
                 if len(parts) == 2 and parts[0].isdigit():
-                    try:
-                        tv = _parse_float(parts[1])
-                    except ValueError:
+                    tv = _try_parse_finite_float(parts[1])
+                    if tv is None:
+                        parse_errors += 1
+                        parse_diagnostics.append(f"Non-finite nodal temperature at line {lineno}.")
                         continue
                     cur_temp_block["count"] += 1
                     cur_temp_block["min"] = tv if cur_temp_block["min"] is None else min(cur_temp_block["min"], tv)
                     cur_temp_block["max"] = tv if cur_temp_block["max"] is None else max(cur_temp_block["max"], tv)
+
+    _abandon_pending("Incomplete pending record at end of CalculiX .dat file.")
 
     siblings: dict[str, Any] = {}
     if include_siblings:
@@ -448,20 +763,22 @@ def extract_ccx(dat_path: Path, *, include_siblings: bool = True) -> dict[str, A
             mass_kind = "anisotropic_effective_modal_mass"
 
     log_info = siblings.get("log", {})
-    ccx_errors = log_info.get("errors", 0)
+    ccx_errors = log_info.get("errors", 0) + parse_errors
     ccx_warnings = log_info.get("warnings", 0)
     sta_incs = siblings.get("sta", {}).get("converged_increments")
     if "log" in siblings:
         ccx_completed = bool(log_info["job_finished"] and ccx_errors == 0)
         completion_evidence = "log_job_finished" if ccx_completed else "log_incomplete_or_errors"
     elif sta_incs is not None and sta_incs > 0:
-        ccx_completed = True
-        completion_evidence = "sta_converged"
+        ccx_completed = (parse_errors == 0)
+        completion_evidence = "sta_converged" if ccx_completed else "parse_errors_in_dat"
     else:
         # Fail closed: a bare .dat without .log ("Job finished") or converged .sta
         # cannot prove normal solver completion (guards against truncated outputs).
         ccx_completed = False
         completion_evidence = "unverified_missing_log_and_sta"
+
+    heat_by_step, heat_time_mismatch, heat_time_diags, final_heat_idx = _analyze_heat_flows_by_step(heat_flows)
 
     return {
         "schema": SCHEMA_VERSION,
@@ -481,16 +798,22 @@ def extract_ccx(dat_path: Path, *, include_siblings: bool = True) -> dict[str, A
         },
         "diagnostics": {
             "errors": ccx_errors,
+            "parse_errors": parse_errors,
+            "parse_diagnostics": parse_diagnostics,
             "warnings": ccx_warnings,
             "shape_warnings": 0,
             "converged_increments": sta_incs,
             "run_completed": ccx_completed,
             "completion_evidence": completion_evidence,
             "journal_conflict": False,
+            "heat_time_mismatch": heat_time_mismatch,
+            "heat_time_diagnostics": heat_time_diags,
         },
         "results": {
             "reactions": reactions,
             "heat_flows": heat_flows,
+            "heat_balance_by_step": heat_by_step,
+            "final_heat_group_index": final_heat_idx,
             "modes_hz": modes,
             "buckling_factors": buckling_factors,
             "temperature_bounds": {"min": t_min, "max": t_max, "blocks": temp_blocks}
@@ -533,27 +856,50 @@ def extract_mapdl(out_path: Path, *, include_siblings: bool = True) -> dict[str,
     in_part_x = False
     in_lanczos_freq = False
     seen_buckling_context = False
+    cur_step: int | None = None
+    cur_substep: int | None = None
+    cur_time: float | None = None
+    cur_time_key: str | None = None
+    parse_errors = 0
+    parse_diagnostics: list[str] = []
 
     def flush_fsum() -> None:
-        nonlocal fsum_buf
+        nonlocal fsum_buf, parse_errors
         if not fsum_buf:
             return
+        step_meta: dict[str, Any] = {}
+        if cur_step is not None or cur_substep is not None or cur_time_key is not None:
+            step_meta = {
+                "step": cur_step,
+                "increment": cur_substep,
+                "time": _norm_time(cur_time),
+                "time_key": cur_time_key,
+            }
         if "HEAT" in fsum_buf:
             val, ln = fsum_buf["HEAT"]
-            heat_flows.append({"set": "FSUM", "heat_flow": val, "line": ln})
+            rec: dict[str, Any] = {"set": "FSUM", "heat_flow": val, "line": ln}
+            rec.update(step_meta)
+            heat_flows.append(rec)
         if any(k in fsum_buf for k in ("FX", "FY", "FZ")):
             fx, lnx = fsum_buf.get("FX", (0.0, 0))
             fy, lny = fsum_buf.get("FY", (0.0, 0))
             fz, lnz = fsum_buf.get("FZ", (0.0, 0))
             ln = min(x for x in (lnx, lny, lnz) if x > 0)
-            reactions.append({
-                "set": "FSUM",
-                "fx": fx,
-                "fy": fy,
-                "fz": fz,
-                "magnitude": math.sqrt(fx * fx + fy * fy + fz * fz),
-                "line": ln,
-            })
+            mag = math.hypot(fx, fy, fz)
+            if not math.isfinite(mag):
+                parse_errors += 1
+                parse_diagnostics.append(f"MAPDL FSUM reaction magnitude overflow at line {ln}.")
+            else:
+                rec_r: dict[str, Any] = {
+                    "set": "FSUM",
+                    "fx": fx,
+                    "fy": fy,
+                    "fz": fz,
+                    "magnitude": mag,
+                    "line": ln,
+                }
+                rec_r.update(step_meta)
+                reactions.append(rec_r)
         fsum_buf = {}
 
     with out_path.open("r", encoding="utf-8", errors="replace") as fh:
@@ -569,7 +915,12 @@ def extract_mapdl(out_path: Path, *, include_siblings: bool = True) -> dict[str,
 
             m_mass = _MAPDL_MASS_RE.match(raw)
             if m_mass:
-                mass_records.append({"value": _parse_float(m_mass.group(1)), "line": lineno})
+                mv = _try_parse_finite_float(m_mass.group(1))
+                if mv is None:
+                    parse_errors += 1
+                    parse_diagnostics.append(f"Malformed/non-finite TOTAL MASS at line {lineno}: {m_mass.group(1)!r}.")
+                else:
+                    mass_records.append({"value": mv, "line": lineno})
                 continue
 
             m_w = _MAPDL_WARN_RE.search(raw)
@@ -582,16 +933,91 @@ def extract_mapdl(out_path: Path, *, include_siblings: bool = True) -> dict[str,
                 errors_reported = int(m_e.group(1))
                 continue
 
-            if "SUMMATION POINT=" in raw or "SET COMMAND GOT LOAD STEP=" in raw or "SOLUTION IS DONE" in raw:
+            if "SUMMATION POINT=" in raw:
                 flush_fsum()
+            elif "SOLUTION IS DONE" in raw:
+                flush_fsum()
+                cur_step = None
+                cur_substep = None
+                cur_time = None
+                cur_time_key = None
+
+            # Ignore Ansys wall-clock banners such as "CP = 12.34 TIME= 10:11:12".
+            is_wallclock = bool(_MAPDL_WALLCLOCK_RE.search(raw))
+            m_step = _MAPDL_STEP_SUBSTEP_RE.search(raw)
+            m_sub_only = _MAPDL_SUBSTEP_ONLY_RE.search(raw) if not m_step else None
+            m_time = None if is_wallclock else _MAPDL_TIME_RE.search(raw)
+
+            if m_step:
+                new_step = int(m_step.group(1))
+                new_substep = int(m_step.group(2)) if m_step.group(2) is not None else None
+                new_time: float | None = None
+                new_time_key: str | None = None
+                if m_time:
+                    parsed_pair = _try_parse_exact_time(m_time.group(1))
+                    if parsed_pair is None:
+                        flush_fsum()
+                        parse_errors += 1
+                        parse_diagnostics.append(
+                            f"Malformed/non-finite MAPDL TIME token {m_time.group(1)!r} at line {lineno}."
+                        )
+                    else:
+                        new_time, new_time_key = parsed_pair
+                if (new_step, new_substep, new_time_key) != (cur_step, cur_substep, cur_time_key):
+                    flush_fsum()
+                cur_step = new_step
+                cur_substep = new_substep
+                cur_time = new_time
+                cur_time_key = new_time_key
+            elif m_sub_only:
+                new_substep = int(m_sub_only.group(1))
+                new_time = None
+                new_time_key = None
+                if m_time:
+                    parsed_pair = _try_parse_exact_time(m_time.group(1))
+                    if parsed_pair is None:
+                        flush_fsum()
+                        parse_errors += 1
+                        parse_diagnostics.append(
+                            f"Malformed/non-finite MAPDL TIME token {m_time.group(1)!r} at line {lineno}."
+                        )
+                    else:
+                        new_time, new_time_key = parsed_pair
+                if (cur_step, new_substep, new_time_key) != (cur_step, cur_substep, cur_time_key):
+                    flush_fsum()
+                cur_substep = new_substep
+                cur_time = new_time
+                cur_time_key = new_time_key
+            elif m_time:
+                parsed_pair = _try_parse_exact_time(m_time.group(1))
+                if parsed_pair is None:
+                    flush_fsum()
+                    parse_errors += 1
+                    parse_diagnostics.append(
+                        f"Malformed/non-finite MAPDL TIME token {m_time.group(1)!r} at line {lineno}."
+                    )
+                    cur_time = None
+                    cur_time_key = None
+                else:
+                    nt, ntk = parsed_pair
+                    if ntk != cur_time_key:
+                        flush_fsum()
+                        cur_time = nt
+                        cur_time_key = ntk
 
             m_fsum = _MAPDL_FSUM_GET_RE.match(raw)
             if m_fsum:
                 comp = m_fsum.group(1).upper()
-                val = _parse_float(m_fsum.group(2))
-                if comp in fsum_buf:
-                    flush_fsum()
-                fsum_buf[comp] = (val, lineno)
+                val = _try_parse_finite_float(m_fsum.group(2))
+                if val is None:
+                    parse_errors += 1
+                    parse_diagnostics.append(
+                        f"Malformed/non-finite MAPDL FSUM {comp} value at line {lineno}: {m_fsum.group(2)!r}."
+                    )
+                else:
+                    if comp in fsum_buf:
+                        flush_fsum()
+                    fsum_buf[comp] = (val, lineno)
                 continue
 
             if "ANTYPE,BUCKLE" in raw.upper() or "BUCKLING ANALYSIS" in raw.upper():
@@ -599,11 +1025,20 @@ def extract_mapdl(out_path: Path, *, include_siblings: bool = True) -> dict[str,
 
             m_bf = _MAPDL_FREQ_GET_RE.match(raw)
             if m_bf and seen_buckling_context:
-                buckling_factors.append({
-                    "mode": len(buckling_factors) + 1,
-                    "buckling_factor": _parse_float(m_bf.group(1)),
-                    "line": lineno,
-                })
+                bf_v = _try_parse_finite_float(m_bf.group(1))
+                if bf_v is None:
+                    parse_errors += 1
+                    parse_diagnostics.append(
+                        f"Malformed/non-finite MAPDL buckling factor at line {lineno}: {m_bf.group(1)!r}."
+                    )
+                else:
+                    # Bind buckling mode to explicit SUBSTEP when present (never mislabel mode 2 as mode 1).
+                    b_mode = cur_substep if cur_substep is not None else (len(buckling_factors) + 1)
+                    buckling_factors.append({
+                        "mode": b_mode,
+                        "buckling_factor": bf_v,
+                        "line": lineno,
+                    })
                 continue
 
             if "--- M O D E L   S U M M A R Y ---" in raw:
@@ -657,23 +1092,25 @@ def extract_mapdl(out_path: Path, *, include_siblings: bool = True) -> dict[str,
             if in_part_x:
                 parts = raw.split()
                 if len(parts) >= 8 and parts[0].isdigit():
-                    try:
-                        m_idx = int(parts[0])
-                        freq = _parse_float(parts[1])
+                    m_idx = int(parts[0])
+                    freq = _try_parse_finite_float(parts[1])
+                    if freq is None:
+                        parse_errors += 1
+                        parse_diagnostics.append(f"Non-finite MAPDL modal frequency at line {lineno}.")
+                    else:
                         modes_by_num[m_idx] = {"mode": m_idx, "freq_hz": freq, "line": lineno}
-                    except ValueError:
-                        pass
                 elif "SUM OF EFFECTIVE MASSES" in raw:
                     in_part_x = False
             elif in_lanczos_freq:
                 parts = raw.split()
                 if len(parts) == 2 and parts[0].isdigit():
-                    try:
-                        m_idx = int(parts[0])
-                        freq = _parse_float(parts[1])
+                    m_idx = int(parts[0])
+                    freq = _try_parse_finite_float(parts[1])
+                    if freq is None:
+                        parse_errors += 1
+                        parse_diagnostics.append(f"Non-finite MAPDL Lanczos frequency at line {lineno}.")
+                    else:
                         modes_by_num.setdefault(m_idx, {"mode": m_idx, "freq_hz": freq, "line": lineno})
-                    except ValueError:
-                        pass
                 elif "PARTICIPATION" in raw or "S O L U T I O N" in raw:
                     in_lanczos_freq = False
 
@@ -708,7 +1145,9 @@ def extract_mapdl(out_path: Path, *, include_siblings: bool = True) -> dict[str,
     total_mass = mass_records[-1]["value"] if mass_records else None
     err_file_errors = siblings["err"]["errors"] if "err" in siblings else None
     err_candidates = [v for v in (errors_reported, err_file_errors) if v is not None]
-    err_count = max(err_candidates) if err_candidates else 0
+    err_count = (max(err_candidates) if err_candidates else 0) + parse_errors
+    if parse_errors > 0:
+        run_completed = False
     journal_conflict = (
         errors_reported is not None
         and err_file_errors is not None
@@ -719,6 +1158,8 @@ def extract_mapdl(out_path: Path, *, include_siblings: bool = True) -> dict[str,
         if v is not None
     ]
     warn_count = max(warn_candidates) if warn_candidates else 0
+
+    heat_by_step, heat_time_mismatch, heat_time_diags, final_heat_idx = _analyze_heat_flows_by_step(heat_flows)
 
     return {
         "schema": SCHEMA_VERSION,
@@ -743,17 +1184,27 @@ def extract_mapdl(out_path: Path, *, include_siblings: bool = True) -> dict[str,
         },
         "diagnostics": {
             "errors": err_count,
+            "parse_errors": parse_errors,
+            "parse_diagnostics": parse_diagnostics,
             "out_errors": errors_reported,
             "err_file_errors": err_file_errors,
             "journal_conflict": journal_conflict,
             "warnings": warn_count,
             "shape_warnings": shape_warnings,
             "run_completed": run_completed,
-            "completion_evidence": "mapdl_run_completed" if run_completed else "missing_run_completed_banner",
+            "completion_evidence": (
+                "parse_errors_in_out"
+                if parse_errors > 0
+                else ("mapdl_run_completed" if run_completed else "missing_run_completed_banner")
+            ),
+            "heat_time_mismatch": heat_time_mismatch,
+            "heat_time_diagnostics": heat_time_diags,
         },
         "results": {
             "reactions": reactions,
             "heat_flows": heat_flows,
+            "heat_balance_by_step": heat_by_step,
+            "final_heat_group_index": final_heat_idx,
             "modes_hz": modes_sorted,
             "buckling_factors": buckling_factors,
             "temperature_bounds": None,
@@ -761,19 +1212,622 @@ def extract_mapdl(out_path: Path, *, include_siblings: bool = True) -> dict[str,
     }
 
 
+def _convert_quantity(value: float, kind: str, unit_system: str | None, temp_unit: str = "K") -> tuple[float, str]:
+    """Convert raw solver scalar into Triad 1.0 §4 canonical physical unit when unit_system is declared."""
+    if kind == "dimensionless":
+        return float(value), "dimensionless"
+    if kind == "temp":
+        return float(value), (temp_unit if unit_system is not None else "solver_native")
+    if unit_system is None:
+        return float(value), "solver_native"
+    scale, unit = _UNIT_SYSTEM_CONVERSIONS[unit_system][kind]
+    return float(value) * scale, unit
+
+
+def _make_quantity(
+    *,
+    quantity_id: str,
+    physical_meaning: str,
+    value: float,
+    unit: str,
+    location: str,
+    mode: str | None,
+    step: int | None,
+    increment: int | None,
+    time: float | None,
+    method: str,
+    purpose: str,
+    source_name: str,
+    line: int | None,
+    source_sha256: str,
+    cad_sha256: str | None,
+    mesh_sha256: str | None,
+    sensitivity_margin_note: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "schema": QUANTITY_SCHEMA_VERSION,
+        "quantity_id": quantity_id,
+        "physical_meaning": physical_meaning,
+        "value": float(value),
+        "unit": unit,
+        "location": location,
+        "mode": mode,
+        "step": step,
+        "increment": increment,
+        "time": _norm_time(time),
+        "method": method,
+        "purpose": purpose,
+        "uncertainty": {
+            "kind": "gci_bound" if purpose == "absolute_accuracy" else "sensitivity_bound",
+            "half_width": None,
+            "unit": unit,
+            "coverage_factor": None,
+        },
+        "load_drift_rel": None,
+        "sensitivity_margin_note": sensitivity_margin_note,
+        "source_ref": f"{source_name}:{line}" if line is not None else source_name,
+        "source_sha256": source_sha256,
+        "cad_sha256": cad_sha256,
+        "mesh_sha256": mesh_sha256,
+        "provenance": "computed_solver",
+        "status": "DIAGNOSTIC",
+    }
+
+
+def _unique_qid(base_id: str, used: set[str]) -> str:
+    if base_id not in used:
+        used.add(base_id)
+        return base_id
+    idx = 2
+    while f"{base_id}_{idx}" in used:
+        idx += 1
+    cand = f"{base_id}_{idx}"
+    used.add(cand)
+    return cand
+
+
+def build_quantities(
+    evidence: dict[str, Any],
+    *,
+    mode: str | None = None,
+    cad_sha256: str | None = None,
+    purpose: str = "absolute_accuracy",
+    unit_system: str | None = None,
+    temp_unit: str = "K",
+) -> list[dict[str, Any]]:
+    """Build standardized `femis.quantity.v1` records directly from extracted solver evidence."""
+    if purpose not in ("comparison", "absolute_accuracy"):
+        raise ValueError(f"purpose must be 'comparison' or 'absolute_accuracy'; got {purpose!r}")
+    if unit_system is not None and unit_system not in _UNIT_SYSTEM_CONVERSIONS:
+        raise ValueError(
+            f"unit_system must be one of {tuple(_UNIT_SYSTEM_CONVERSIONS)} or None; got {unit_system!r}"
+        )
+    if temp_unit not in ("K", "degC"):
+        raise ValueError(f"temp_unit must be 'K' or 'degC'; got {temp_unit!r}")
+    cad_hex = units_check.validate_sha256(cad_sha256, "cad_sha256", allow_none=True)
+
+    solver = str(evidence["solver"])
+    is_ccx = solver == "CalculiX"
+    art = evidence["primary_artifact"]
+    source_name = Path(art["path"]).name
+    source_sha = str(art["sha256"])
+    mesh_sha = evidence.get("siblings", {}).get("inp", {}).get("sha256")
+    res = evidence["results"]
+    model = evidence["model"]
+    diag = evidence["diagnostics"]
+    quantities: list[dict[str, Any]] = []
+    used_qids: set[str] = set()
+
+    # 1. Final-step reaction forces (fx, fy, fz, mag)
+    rxns = _select_final_records(res.get("reactions", []))
+    rx_method = "ccx_node_print_rf_totals" if is_ccx else "mapdl_fsum_get"
+    set_counts: dict[str, int] = {}
+    for rec in rxns:
+        sn = str(rec.get("set") or "ALL")
+        set_counts[sn] = set_counts.get(sn, 0) + 1
+    set_seen: dict[str, int] = {}
+    for rec in rxns:
+        sname = str(rec.get("set") or "ALL")
+        set_seen[sname] = set_seen.get(sname, 0) + 1
+        suffix = f"{sname}_{set_seen[sname]}" if set_counts[sname] > 1 else sname
+        loc = f"set:{sname}"
+        st, inc, tm, ln = rec.get("step"), rec.get("increment"), rec.get("time"), rec.get("line")
+        for comp, label in (
+            ("fx", f"Total X reaction force on support set {sname}"),
+            ("fy", f"Total Y reaction force on support set {sname}"),
+            ("fz", f"Total Z reaction force on support set {sname}"),
+            ("magnitude", f"Total reaction force magnitude on support set {sname}"),
+        ):
+            qid_comp = "mag" if comp == "magnitude" else comp
+            val_c, u_c = _convert_quantity(rec[comp], "force", unit_system, temp_unit)
+            quantities.append(_make_quantity(
+                quantity_id=_unique_qid(f"reaction_{qid_comp}_{suffix}", used_qids),
+                physical_meaning=label,
+                value=val_c,
+                unit=u_c,
+                location=loc,
+                mode=mode,
+                step=st,
+                increment=inc,
+                time=tm,
+                method=rx_method,
+                purpose=purpose,
+                source_name=source_name,
+                line=ln,
+                source_sha256=source_sha,
+                cad_sha256=cad_hex,
+                mesh_sha256=mesh_sha,
+            ))
+    # Only emit a multi-set aggregate when sets are distinct (never double-count duplicate sets).
+    if len(rxns) > 1 and all(c == 1 for c in set_counts.values()):
+        fx_sum = sum(r["fx"] for r in rxns)
+        fy_sum = sum(r["fy"] for r in rxns)
+        fz_sum = sum(r["fz"] for r in rxns)
+        mag_sum = math.hypot(fx_sum, fy_sum, fz_sum)
+        sets_str = "+".join(str(r.get("set") or "ALL") for r in rxns)
+        last_r = rxns[-1]
+        for qid_comp, raw_v, label in (
+            ("fx", fx_sum, f"Net X reaction force across sets {sets_str}"),
+            ("fy", fy_sum, f"Net Y reaction force across sets {sets_str}"),
+            ("fz", fz_sum, f"Net Z reaction force across sets {sets_str}"),
+            ("mag", mag_sum, f"Net reaction force magnitude across sets {sets_str}"),
+        ):
+            val_c, u_c = _convert_quantity(raw_v, "force", unit_system, temp_unit)
+            quantities.append(_make_quantity(
+                quantity_id=_unique_qid(f"reaction_{qid_comp}_total_net", used_qids),
+                physical_meaning=label,
+                value=val_c,
+                unit=u_c,
+                location=f"sets:{sets_str}",
+                mode=mode,
+                step=last_r.get("step"),
+                increment=last_r.get("increment"),
+                time=last_r.get("time"),
+                method=rx_method,
+                purpose=purpose,
+                source_name=source_name,
+                line=last_r.get("line"),
+                source_sha256=source_sha,
+                cad_sha256=cad_hex,
+                mesh_sha256=mesh_sha,
+            ))
+
+    # 2. Final-step net heat flow (authoritative final snapshot matching audit_evidence!)
+    heat_groups = res.get("heat_balance_by_step", [])
+    final_idx = res.get("final_heat_group_index")
+    if heat_groups:
+        fg = heat_groups[final_idx] if (final_idx is not None and 0 <= final_idx < len(heat_groups)) else heat_groups[-1]
+        heat_method = "ccx_node_print_rfl_totals" if is_ccx else "mapdl_fsum_heat"
+        port_sets = [p["set"] for p in fg["ports"] if p["set"]]
+        loc = (
+            f"set:{port_sets[0]}"
+            if len(port_sets) == 1
+            else (f"sets:{'+'.join(port_sets)}" if port_sets else "global:heat_ports")
+        )
+        heat_note = "; ".join(diag.get("heat_time_diagnostics", [])) or None
+        if fg["net_heat_flow"] is not None:
+            val_q, u_q = _convert_quantity(fg["net_heat_flow"], "heat", unit_system, temp_unit)
+            if math.isfinite(val_q):
+                quantities.append(_make_quantity(
+                    quantity_id=_unique_qid("heat_flow_net", used_qids),
+                    physical_meaning="Net boundary reaction heat flow at final (step, increment, time)",
+                    value=val_q,
+                    unit=u_q,
+                    location=loc,
+                    mode=mode,
+                    step=fg["step"],
+                    increment=fg["increment"],
+                    time=fg["time"],
+                    method=heat_method,
+                    purpose=purpose,
+                    source_name=source_name,
+                    line=fg["lines"][-1] if fg["lines"] else None,
+                    source_sha256=source_sha,
+                    cad_sha256=cad_hex,
+                    mesh_sha256=mesh_sha,
+                    sensitivity_margin_note=heat_note,
+                ))
+        if len(fg["ports"]) > 1:
+            for p in fg["ports"]:
+                if p["set"] and p["set"] != "FSUM":
+                    pv, pu = _convert_quantity(p["heat_flow"], "heat", unit_system, temp_unit)
+                    if math.isfinite(pv):
+                        quantities.append(_make_quantity(
+                            quantity_id=_unique_qid(f"heat_flow_{p['set']}", used_qids),
+                            physical_meaning=f"Boundary reaction heat flow on set {p['set']}",
+                            value=pv,
+                            unit=pu,
+                            location=f"set:{p['set']}",
+                            mode=mode,
+                            step=fg["step"],
+                            increment=fg["increment"],
+                            time=fg["time"],
+                            method=heat_method,
+                            purpose=purpose,
+                            source_name=source_name,
+                            line=p["line"],
+                            source_sha256=source_sha,
+                            cad_sha256=cad_hex,
+                            mesh_sha256=mesh_sha,
+                            sensitivity_margin_note=heat_note,
+                        ))
+
+    # 3. First natural modal frequency (strictly select mode index 1 when present; never mislabel mode 2 as mode_1_hz)
+    modes_hz = res.get("modes_hz", [])
+    if modes_hz:
+        m1 = next((m for m in modes_hz if m.get("mode") == 1), None)
+        chosen_m = m1 if m1 is not None else modes_hz[0]
+        m_num = int(chosen_m["mode"])
+        fv, fu = _convert_quantity(chosen_m["freq_hz"], "freq", unit_system, temp_unit)
+        quantities.append(_make_quantity(
+            quantity_id=_unique_qid(f"mode_{m_num}_hz", used_qids),
+            physical_meaning=f"Natural modal frequency (mode {m_num})",
+            value=fv,
+            unit=fu,
+            location=f"global:mode_{m_num}",
+            mode=mode,
+            step=None,
+            increment=None,
+            time=None,
+            method="ccx_eigenvalue_output" if is_ccx else "mapdl_lanczos_modal",
+            purpose=purpose,
+            source_name=source_name,
+            line=chosen_m.get("line"),
+            source_sha256=source_sha,
+            cad_sha256=cad_hex,
+            mesh_sha256=mesh_sha,
+        ))
+
+    # 4. First linear buckling factor (strictly match mode index)
+    bfs = res.get("buckling_factors", [])
+    if bfs:
+        b1 = next((b for b in bfs if b.get("mode") == 1), None)
+        chosen_b = b1 if b1 is not None else bfs[0]
+        b_num = int(chosen_b["mode"])
+        quantities.append(_make_quantity(
+            quantity_id=_unique_qid(f"buckling_factor_{b_num}", used_qids),
+            physical_meaning=f"Linear buckling load factor (mode {b_num})",
+            value=chosen_b["buckling_factor"],
+            unit="dimensionless",
+            location=f"global:buckling_mode_{b_num}",
+            mode=mode,
+            step=None,
+            increment=None,
+            time=None,
+            method="ccx_buckling_output" if is_ccx else "mapdl_buckling_acti",
+            purpose=purpose,
+            source_name=source_name,
+            line=chosen_b.get("line"),
+            source_sha256=source_sha,
+            cad_sha256=cad_hex,
+            mesh_sha256=mesh_sha,
+        ))
+
+    # 5. Total isotropic model mass
+    if model.get("total_mass") is not None:
+        mass_line: int | None = None
+        if model.get("total_effective_mass") and isinstance(model["total_effective_mass"], dict):
+            mass_line = model["total_effective_mass"].get("line")
+        elif model.get("mass_records"):
+            mass_line = model["mass_records"][-1].get("line")
+        mv, mu = _convert_quantity(model["total_mass"], "mass", unit_system, temp_unit)
+        quantities.append(_make_quantity(
+            quantity_id=_unique_qid("total_mass", used_qids),
+            physical_meaning="Total isotropic model mass",
+            value=mv,
+            unit=mu,
+            location="global:model",
+            mode=mode,
+            step=None,
+            increment=None,
+            time=None,
+            method="ccx_effective_modal_mass_xyz" if is_ccx else "mapdl_total_mass",
+            purpose=purpose,
+            source_name=source_name,
+            line=mass_line,
+            source_sha256=source_sha,
+            cad_sha256=cad_hex,
+            mesh_sha256=mesh_sha,
+        ))
+
+    # 6. Temperature bounds (temp_min, temp_max)
+    tb = res.get("temperature_bounds")
+    if tb and tb.get("min") is not None and tb.get("max") is not None:
+        blocks = tb.get("blocks", [])
+        min_blk = min(
+            (b for b in blocks if b.get("min") is not None),
+            key=lambda b: b["min"],
+            default=None,
+        )
+        max_blk = max(
+            (b for b in blocks if b.get("max") is not None),
+            key=lambda b: b["max"],
+            default=None,
+        )
+        for qid, label, raw_t, blk in (
+            ("temp_min", "Minimum nodal temperature", tb["min"], min_blk),
+            ("temp_max", "Maximum nodal temperature", tb["max"], max_blk),
+        ):
+            tv, tu = _convert_quantity(raw_t, "temp", unit_system, temp_unit)
+            bset = blk.get("set") if blk else None
+            quantities.append(_make_quantity(
+                quantity_id=_unique_qid(qid, used_qids),
+                physical_meaning=label,
+                value=tv,
+                unit=tu,
+                location=f"set:{bset}" if bset else "global:temperature",
+                mode=mode,
+                step=blk.get("step") if blk else None,
+                increment=blk.get("increment") if blk else None,
+                time=blk.get("time") if blk else None,
+                method="ccx_node_print_nt" if is_ccx else "mapdl_nodal_temp",
+                purpose=purpose,
+                source_name=source_name,
+                line=blk.get("line") if blk else None,
+                source_sha256=source_sha,
+                cad_sha256=cad_hex,
+                mesh_sha256=mesh_sha,
+            ))
+
+    return quantities
+
+
+def _require_strict_bool(val: object, name: str) -> bool:
+    if not isinstance(val, bool):
+        raise ValueError(f"{name} must be a strict bool, got {val!r}")
+    return val
+
+
+def qualify_quantity(
+    quantity: dict[str, Any],
+    *,
+    solver_health_passed: bool,
+    balance_passed: bool,
+    load_drift_passed: bool,
+    physical_basis_verified: bool,
+    fixed_location_verified: bool = False,
+    gci_passed: bool = False,
+    uncertainty_half_width: float | None = None,
+    uncertainty_kind: str | None = None,
+    coverage_factor: float | None = None,
+    load_drift_rel: float | None = None,
+    grid_sensitivity_verified: bool = False,
+    decision_margin_verified: bool = False,
+) -> dict[str, Any]:
+    """Return a copy of a `femis.quantity.v1` record promoted to `QUALIFIED` iff all V&V gates close.
+
+    Fail-closed: validates complete schema, canonical provenance/units, SHA-256 digests,
+    finite values/uncertainties, unit consistency, and strict bool gates. Any violation
+    keeps `status == "DIAGNOSTIC"`.
+    """
+    if not isinstance(quantity, dict):
+        raise ValueError("quantity must be a dict")
+    _require_strict_bool(solver_health_passed, "solver_health_passed")
+    _require_strict_bool(balance_passed, "balance_passed")
+    _require_strict_bool(load_drift_passed, "load_drift_passed")
+    _require_strict_bool(physical_basis_verified, "physical_basis_verified")
+    _require_strict_bool(fixed_location_verified, "fixed_location_verified")
+    _require_strict_bool(gci_passed, "gci_passed")
+    _require_strict_bool(grid_sensitivity_verified, "grid_sensitivity_verified")
+    _require_strict_bool(decision_margin_verified, "decision_margin_verified")
+
+    # Deep copy without crashing on NaN in input so we can reject cleanly.
+    out = json.loads(json.dumps(quantity, allow_nan=True))
+    if not isinstance(out.get("uncertainty"), dict):
+        out["uncertainty"] = {}
+
+    if uncertainty_kind is not None:
+        if uncertainty_kind not in ("gci_bound", "sensitivity_bound", "statistical_ci", "interval_bound"):
+            raise ValueError(f"invalid uncertainty_kind: {uncertainty_kind!r}")
+        out["uncertainty"]["kind"] = uncertainty_kind
+    if uncertainty_half_width is not None:
+        if isinstance(uncertainty_half_width, bool) or not isinstance(uncertainty_half_width, (int, float)):
+            raise ValueError("uncertainty_half_width must be a finite non-negative real number")
+        hw = float(uncertainty_half_width)
+        if not math.isfinite(hw) or hw < 0.0:
+            raise ValueError("uncertainty_half_width must be finite and non-negative")
+        out["uncertainty"]["half_width"] = hw
+    if coverage_factor is not None:
+        if isinstance(coverage_factor, bool) or not isinstance(coverage_factor, (int, float)):
+            raise ValueError("coverage_factor must be a finite real number >= 1.0")
+        cf = float(coverage_factor)
+        if not math.isfinite(cf) or cf < 1.0:
+            raise ValueError("coverage_factor must be finite and >= 1.0")
+        out["uncertainty"]["coverage_factor"] = cf
+    if load_drift_rel is not None:
+        if isinstance(load_drift_rel, bool) or not isinstance(load_drift_rel, (int, float)):
+            raise ValueError("load_drift_rel must be a finite non-negative real number")
+        dr = float(load_drift_rel)
+        if not math.isfinite(dr) or dr < 0.0:
+            raise ValueError("load_drift_rel must be finite and non-negative")
+        out["load_drift_rel"] = dr
+
+    blockers: list[str] = []
+    required_keys = (
+        "schema", "quantity_id", "physical_meaning", "value", "unit", "location",
+        "mode", "step", "increment", "time", "method", "purpose", "uncertainty",
+        "load_drift_rel", "source_ref", "source_sha256", "cad_sha256", "mesh_sha256",
+        "provenance", "status",
+    )
+    missing_keys = [k for k in required_keys if k not in out]
+    if missing_keys:
+        blockers.append(f"missing required quantity keys: {missing_keys}")
+    if out.get("schema") != QUANTITY_SCHEMA_VERSION:
+        blockers.append(f"invalid schema {out.get('schema')!r}")
+    for req_str in ("quantity_id", "physical_meaning", "location", "mode", "method", "source_ref"):
+        sv = out.get(req_str)
+        if not isinstance(sv, str) or not sv.strip():
+            blockers.append(f"missing or invalid {req_str}")
+
+    in_status = out.get("status")
+    if in_status not in ("DIAGNOSTIC", "QUALIFIED"):
+        blockers.append(f"invalid input quantity status {in_status!r}")
+
+    for int_field in ("step", "increment"):
+        iv = out.get(int_field)
+        if iv is not None and (isinstance(iv, bool) or not isinstance(iv, int)):
+            blockers.append(f"invalid {int_field} {iv!r}")
+    tm_v = out.get("time")
+    if tm_v is not None:
+        if isinstance(tm_v, bool) or not isinstance(tm_v, (int, float)) or not math.isfinite(float(tm_v)):
+            blockers.append(f"invalid non-finite time {tm_v!r}")
+
+    raw_val = out.get("value")
+    if isinstance(raw_val, bool) or not isinstance(raw_val, (int, float)) or not math.isfinite(float(raw_val)):
+        blockers.append("value must be a finite real number")
+
+    prov = out.get("provenance")
+    if not isinstance(prov, str) or prov not in units_check.CANONICAL_PROVENANCE:
+        blockers.append(f"invalid provenance {prov!r}")
+    elif prov == "agent_assumption":
+        blockers.append("agent_assumption provenance blocks QUALIFIED")
+
+    unit = out.get("unit")
+    if not isinstance(unit, str) or unit not in units_check.CANONICAL_PHYSICAL_UNITS:
+        blockers.append(f"non-canonical or undeclared unit {unit!r}")
+    else:
+        qid_s = str(out.get("quantity_id") or "")
+        dim_rules = (
+            (("temp_min", "temp_max"), ("K", "degC")),
+            (("reaction_",), ("N", "mN")),
+            (("heat_flow_",), ("W", "mW")),
+            (("total_mass",), ("kg", "g")),
+            (("buckling_factor_",), ("dimensionless",)),
+        )
+        for prefixes, allowed_u in dim_rules:
+            if any(qid_s == p or qid_s.startswith(p) for p in prefixes):
+                if unit not in allowed_u:
+                    blockers.append(f"unit {unit!r} incompatible with quantity_id {qid_s!r} (expected {allowed_u})")
+        if qid_s.startswith("mode_") and qid_s.endswith("_hz") and unit not in ("Hz", "mHz"):
+            blockers.append(f"unit {unit!r} incompatible with modal frequency {qid_s!r} (expected ('Hz', 'mHz'))")
+
+    try:
+        units_check.validate_sha256(out.get("source_sha256"), "source_sha256", allow_none=False)
+    except ValueError:
+        blockers.append("invalid or missing source_sha256")
+
+    try:
+        units_check.validate_sha256(out.get("cad_sha256"), "cad_sha256", allow_none=False)
+    except ValueError:
+        blockers.append("invalid or missing cad_sha256")
+
+    try:
+        units_check.validate_sha256(out.get("mesh_sha256"), "mesh_sha256", allow_none=True)
+    except ValueError:
+        blockers.append("invalid mesh_sha256")
+
+    existing_dr = out.get("load_drift_rel")
+    if existing_dr is not None:
+        if isinstance(existing_dr, bool) or not isinstance(existing_dr, (int, float)) or not math.isfinite(float(existing_dr)) or float(existing_dr) < 0.0:
+            blockers.append("invalid load_drift_rel")
+
+    unc = out["uncertainty"]
+    u_kind = unc.get("kind")
+    hw_val = unc.get("half_width")
+    u_unit = unc.get("unit")
+    u_cf = unc.get("coverage_factor")
+    if u_kind not in ("gci_bound", "sensitivity_bound", "statistical_ci", "interval_bound"):
+        blockers.append(f"invalid uncertainty.kind {u_kind!r}")
+    if u_unit != unit:
+        blockers.append(f"uncertainty.unit ({u_unit!r}) does not match quantity unit ({unit!r})")
+    if hw_val is not None:
+        if isinstance(hw_val, bool) or not isinstance(hw_val, (int, float)) or not math.isfinite(float(hw_val)) or float(hw_val) < 0.0:
+            blockers.append("invalid uncertainty.half_width")
+    if u_cf is not None:
+        if isinstance(u_cf, bool) or not isinstance(u_cf, (int, float)) or not math.isfinite(float(u_cf)) or float(u_cf) < 1.0:
+            blockers.append("invalid uncertainty.coverage_factor")
+
+    if solver_health_passed is not True:
+        blockers.append("solver_health not passed")
+    if balance_passed is not True:
+        blockers.append("balance not passed")
+    if load_drift_passed is not True:
+        blockers.append("load_drift_vs_gci not passed")
+    if fixed_location_verified is not True:
+        blockers.append("fixed_location_verified across grids not confirmed")
+    if physical_basis_verified is not True:
+        blockers.append("physical_basis not verified")
+
+    purpose = out.get("purpose")
+    if purpose == "absolute_accuracy":
+        if gci_passed is not True:
+            blockers.append("gci_passed required for absolute_accuracy")
+        if hw_val is None or u_kind not in ("gci_bound", "interval_bound"):
+            blockers.append("discretization/reference uncertainty bound required for absolute_accuracy")
+    elif purpose == "comparison":
+        if not (grid_sensitivity_verified is True and decision_margin_verified is True):
+            blockers.append("grid_sensitivity_verified and decision_margin_verified required for comparison")
+    else:
+        blockers.append(f"unknown purpose {purpose!r}")
+
+    if blockers:
+        out["status"] = "DIAGNOSTIC"
+        prev = out.get("sensitivity_margin_note")
+        note = "; ".join(blockers)
+        out["sensitivity_margin_note"] = f"{prev}; {note}" if prev else note
+    else:
+        out["status"] = "QUALIFIED"
+    return out
+
+
 def extract_solver_evidence(
     path: Path | str,
     *,
     solver: str = "auto",
     include_siblings: bool = True,
+    mode: str | None = None,
+    revision: str | None = None,
+    cad_sha256: str | None = None,
+    purpose: str = "absolute_accuracy",
+    unit_system: str | None = None,
+    temp_unit: str = "K",
 ) -> dict[str, Any]:
+    if mode is not None:
+        if not isinstance(mode, str) or not mode.strip():
+            raise ValueError("mode must be a non-empty string or None")
+        mode_norm: str | None = mode.strip()
+    else:
+        mode_norm = None
+    if revision is not None:
+        if not isinstance(revision, str) or not revision.strip():
+            raise ValueError("revision must be a non-empty string or None")
+        rev_norm: str | None = revision.strip()
+    else:
+        rev_norm = None
+    cad_hex = units_check.validate_sha256(cad_sha256, "cad_sha256", allow_none=True)
+
     p = Path(path)
     chosen = detect_solver(p) if solver == "auto" else solver.lower()
     if chosen == "ccx":
-        return extract_ccx(p, include_siblings=include_siblings)
-    if chosen == "mapdl":
-        return extract_mapdl(p, include_siblings=include_siblings)
-    raise ValueError(f"Unsupported solver '{solver}' (expected 'auto', 'ccx', or 'mapdl')")
+        ev = extract_ccx(p, include_siblings=include_siblings)
+    elif chosen == "mapdl":
+        ev = extract_mapdl(p, include_siblings=include_siblings)
+    else:
+        raise ValueError(f"Unsupported solver '{solver}' (expected 'auto', 'ccx', or 'mapdl')")
+
+    ev["context"] = {
+        "mode": mode_norm,
+        "revision": rev_norm,
+        "cad_sha256": cad_hex,
+        "purpose": purpose,
+        "unit_system": unit_system,
+    }
+    ev["quantities"] = build_quantities(
+        ev,
+        mode=mode_norm,
+        cad_sha256=cad_hex,
+        purpose=purpose,
+        unit_system=unit_system,
+        temp_unit=temp_unit,
+    )
+    return ev
+
+
+def _has_any_step_metadata(records: list[dict[str, Any]]) -> bool:
+    return any(
+        r.get("step") is not None or r.get("increment") is not None or _record_time_key(r) is not None
+        for r in records
+    )
 
 
 def _select_final_records(
@@ -783,11 +1837,15 @@ def _select_final_records(
 ) -> list[dict[str, Any]]:
     if not records:
         return []
-    if "step" in records[-1]:
-        final_key = (records[-1]["step"], records[-1].get("increment"))
-        scoped = [r for r in records if (r.get("step"), r.get("increment")) == final_key]
+    last = records[-1]
+    if _has_any_step_metadata(records):
+        final_key = (last.get("step"), last.get("increment"), _record_time_key(last))
+        scoped = [
+            r for r in records
+            if (r.get("step"), r.get("increment"), _record_time_key(r)) == final_key
+        ]
     else:
-        scoped = [records[-1]] if target_set is None else records
+        scoped = [last] if target_set is None else records
     if target_set is not None:
         return [r for r in scoped if r.get("set") == target_set]
     return scoped
@@ -838,22 +1896,62 @@ def audit_evidence(
             ),
         })
 
-    # 2. Load resultant parity (sums all sets at final step/increment unless load_set is specified;
+    for p_name, p_val in (
+        ("expected_load", expected_load),
+        ("tol_load", tol_load),
+        ("cad_mass", cad_mass),
+        ("tol_mass", tol_mass),
+        ("expected_heat", expected_heat),
+        ("tol_heat", tol_heat),
+        ("min_buckling_sf", min_buckling_sf),
+        ("min_freq_hz", min_freq_hz),
+        ("t_sink_min", t_sink_min),
+        ("t_source_max", t_source_max),
+        ("tol_temp", tol_temp),
+    ):
+        if p_val is not None:
+            if isinstance(p_val, bool) or not isinstance(p_val, (int, float)) or not math.isfinite(float(p_val)):
+                raise ValueError(f"{p_name} must be a finite real number, got {p_val!r}")
+    if t_source_max is not None and t_sink_min is None:
+        raise ValueError("t_source_max requires t_sink_min for thermal_bounds audit")
+
+    # 2. Load resultant parity (sums all sets at final step/increment/time unless load_set is specified;
     #    signed check on fx/fy/fz, unsigned positive-only check on mag)
     if expected_load is not None:
         comp = load_component.lower()
         if comp not in ("fx", "fy", "fz", "mag"):
             raise ValueError(f"load_component must be one of fx, fy, fz, mag; got '{load_component}'")
+        gate_name = "load_set_parity" if load_set is not None else "load_parity"
         rxns = _select_final_records(res["reactions"], target_set=load_set)
+        raw_rxns = res["reactions"]
+        rx_has_meta = sum(
+            1 for r in raw_rxns
+            if r.get("step") is not None or r.get("increment") is not None or r.get("time") is not None
+        )
+        rx_mixed_meta = 0 < rx_has_meta < len(raw_rxns)
+        rx_sets = [str(r.get("set") or "<unnamed>") for r in rxns]
+        dup_rx = len(rx_sets) != len(set(rx_sets))
         if not rxns:
             checks.append({
-                "gate": "load_parity",
+                "gate": gate_name,
                 "status": "FAIL",
                 "detail": f"No reaction force records extracted (load_set={load_set!r}).",
             })
+        elif rx_mixed_meta:
+            checks.append({
+                "gate": gate_name,
+                "status": "FAIL",
+                "detail": "Mixed reaction records with and without (step, increment, time) metadata; refusing to evaluate.",
+            })
+        elif (load_set is None and dup_rx) or (load_set is not None and len(rxns) > 1):
+            checks.append({
+                "gate": gate_name,
+                "status": "FAIL",
+                "detail": f"Duplicate/ambiguous reaction sets {rx_sets} in final snapshot; refusing to sum.",
+            })
         elif comp == "mag" and expected_load < 0:
             checks.append({
-                "gate": "load_parity",
+                "gate": gate_name,
                 "status": "FAIL",
                 "detail": "Negative expected_load cannot be checked with unsigned 'mag'; pass load_component='fx'|'fy'|'fz'.",
             })
@@ -861,19 +1959,26 @@ def audit_evidence(
             fx = sum(r["fx"] for r in rxns)
             fy = sum(r["fy"] for r in rxns)
             fz = sum(r["fz"] for r in rxns)
-            mag = math.sqrt(fx * fx + fy * fy + fz * fz)
+            mag = math.hypot(fx, fy, fz)
             comp_map = {"fx": fx, "fy": fy, "fz": fz, "mag": mag}
             measured = comp_map[comp]
-            msg = units_check.load_parity_check(expected_load, measured, tol=tol_load)
-            sets_used = [r.get("set") for r in rxns]
-            lines_used = [r["line"] for r in rxns]
-            checks.append({
-                "gate": "load_parity",
-                "status": "PASS" if msg.startswith("OK") else "FAIL",
-                "detail": f"{msg} [lines={lines_used}, sets={sets_used}, comp={comp}]",
-                "extracted_value": measured,
-                "line": lines_used[-1],
-            })
+            if not math.isfinite(measured):
+                checks.append({
+                    "gate": gate_name,
+                    "status": "FAIL",
+                    "detail": f"Aggregate reaction force overflowed float64 (comp={comp}).",
+                })
+            else:
+                msg = units_check.load_parity_check(expected_load, measured, tol=tol_load)
+                sets_used = [r.get("set") for r in rxns]
+                lines_used = [r["line"] for r in rxns]
+                checks.append({
+                    "gate": gate_name,
+                    "status": "PASS" if msg.startswith("OK") else "FAIL",
+                    "detail": f"{msg} [lines={lines_used}, sets={sets_used}, comp={comp}]",
+                    "extracted_value": measured,
+                    "line": lines_used[-1],
+                })
 
     # 3. CAD-to-mesh mass parity
     if cad_mass is not None:
@@ -894,43 +1999,78 @@ def audit_evidence(
             })
 
     # 4. Thermal heat-flow balance (signed conservation: Q_in + sum(Q_react) == 0 across all ports
-    #    at the final step/increment, or exact signed port reaction when heat_set is given)
+    #    at the final (step, increment, time), or exact signed port reaction when heat_set is given)
     if expected_heat is not None:
-        if "step" in (res["heat_flows"][-1] if res["heat_flows"] else {}):
-            hfs = _select_final_records(res["heat_flows"], target_set=heat_set)
+        gate_heat = "heat_port_parity" if heat_set is not None else "heat_balance"
+        raw_hfs = res["heat_flows"]
+        hf_has_meta = sum(
+            1 for r in raw_hfs
+            if r.get("step") is not None or r.get("increment") is not None or _record_time_key(r) is not None
+        )
+        hf_mixed_meta = 0 < hf_has_meta < len(raw_hfs)
+        if _has_any_step_metadata(raw_hfs):
+            hfs = _select_final_records(raw_hfs, target_set=heat_set)
         else:
-            hfs = [r for r in res["heat_flows"] if heat_set is None or r.get("set") == heat_set]
-        if not hfs:
+            hfs = [r for r in raw_hfs if heat_set is None or r.get("set") == heat_set]
+        if hf_mixed_meta:
             checks.append({
-                "gate": "heat_balance",
+                "gate": gate_heat,
+                "status": "FAIL",
+                "detail": "Mixed heat-flow records with and without (step, increment, time) metadata; refusing to evaluate.",
+            })
+        elif heat_set is None and diag.get("heat_time_mismatch"):
+            checks.append({
+                "gate": gate_heat,
+                "status": "FAIL",
+                "detail": (
+                    "Refusing to sum heat-flow ports across mismatched steps/times or duplicate ports: "
+                    + "; ".join(diag.get("heat_time_diagnostics", []))
+                ),
+            })
+        elif not hfs:
+            checks.append({
+                "gate": gate_heat,
                 "status": "FAIL",
                 "detail": f"No heat-flow reaction records extracted (heat_set={heat_set!r}).",
             })
+        elif heat_set is not None and len(hfs) > 1:
+            checks.append({
+                "gate": gate_heat,
+                "status": "FAIL",
+                "detail": f"Duplicate heat-flow records for heat_set={heat_set!r} in final snapshot; refusing to sum.",
+            })
         else:
             net_q_react = sum(r["heat_flow"] for r in hfs)
-            # Conservation check: net boundary reaction heat must equal -expected_heat (with sign!)
-            msg = units_check.load_parity_check(-expected_heat, net_q_react, tol=tol_heat)
-            sets_used = [r.get("set") for r in hfs]
-            lines_used = [r["line"] for r in hfs]
-            checks.append({
-                "gate": "heat_balance",
-                "status": "PASS" if msg.startswith("OK") else "FAIL",
-                "detail": f"{msg} [lines={lines_used}, sets={sets_used}, net_Q_react={net_q_react:g}]",
-                "extracted_value": net_q_react,
-                "line": lines_used[-1],
-            })
+            if not math.isfinite(net_q_react):
+                checks.append({
+                    "gate": gate_heat,
+                    "status": "FAIL",
+                    "detail": "Aggregate net heat-flow reaction overflowed float64.",
+                })
+            else:
+                # Conservation check: net boundary reaction heat must equal -expected_heat (with sign!)
+                msg = units_check.load_parity_check(-expected_heat, net_q_react, tol=tol_heat)
+                sets_used = [r.get("set") for r in hfs]
+                lines_used = [r["line"] for r in hfs]
+                checks.append({
+                    "gate": gate_heat,
+                    "status": "PASS" if msg.startswith("OK") else "FAIL",
+                    "detail": f"{msg} [lines={lines_used}, sets={sets_used}, net_Q_react={net_q_react:g}]",
+                    "extracted_value": net_q_react,
+                    "line": lines_used[-1],
+                })
 
-    # 5. Buckling load factor threshold
+    # 5. Buckling load factor threshold (mode 1 explicitly)
     if min_buckling_sf is not None:
         bfs = res["buckling_factors"]
-        if not bfs:
+        first_bf = next((b for b in bfs if b.get("mode") == 1), None)
+        if first_bf is None:
             checks.append({
                 "gate": "buckling_margin",
                 "status": "FAIL",
-                "detail": "No buckling factors extracted from solver output.",
+                "detail": "No mode-1 buckling factor extracted from solver output.",
             })
         else:
-            first_bf = bfs[0]
             ok = first_bf["buckling_factor"] >= min_buckling_sf
             checks.append({
                 "gate": "buckling_margin",
@@ -940,23 +2080,26 @@ def audit_evidence(
                 "line": first_bf["line"],
             })
 
-    # 6. First modal frequency threshold
+    # 6. First modal frequency threshold (mode 1 explicitly, converted to Hz when unit_system is mm-kg-ms)
     if min_freq_hz is not None:
         ms = res["modes_hz"]
-        if not ms:
+        f1 = next((m for m in ms if m.get("mode") == 1), None)
+        if f1 is None:
             checks.append({
                 "gate": "modal_min_freq",
                 "status": "FAIL",
-                "detail": "No modal frequencies extracted from solver output.",
+                "detail": "No mode-1 modal frequency extracted from solver output.",
             })
         else:
-            f1 = ms[0]
-            ok = f1["freq_hz"] >= min_freq_hz
+            unit_sys = evidence.get("context", {}).get("unit_system")
+            freq_scale = _UNIT_SYSTEM_CONVERSIONS[unit_sys]["freq"][0] if unit_sys in _UNIT_SYSTEM_CONVERSIONS else 1.0
+            f1_hz = float(f1["freq_hz"]) * freq_scale
+            ok = f1_hz >= min_freq_hz
             checks.append({
                 "gate": "modal_min_freq",
                 "status": "PASS" if ok else "FAIL",
-                "detail": f"mode 1 frequency = {f1['freq_hz']:g} Hz vs min {min_freq_hz:g} Hz [line {f1['line']}].",
-                "extracted_value": f1["freq_hz"],
+                "detail": f"mode 1 frequency = {f1_hz:g} Hz vs min {min_freq_hz:g} Hz [line {f1['line']}].",
+                "extracted_value": f1_hz,
                 "line": f1["line"],
             })
 
@@ -987,6 +2130,62 @@ def audit_evidence(
         "failed": sum(1 for c in checks if c["status"] == "FAIL"),
         "checks": checks,
     }
+
+
+def build_solver_triad_envelope(
+    evidence: dict[str, Any],
+    audit: dict[str, Any],
+    *,
+    mode: str | None = None,
+    revision: str | None = None,
+    cad_sha256: str | None = None,
+    purpose: str = "absolute_accuracy",
+    unit_system: str | None = None,
+) -> dict[str, Any]:
+    """Build a `triad_envelope.v1` report envelope for `extract_solver.py`."""
+    ctx = evidence.get("context", {})
+    eff_mode = mode if mode is not None else ctx.get("mode")
+    eff_rev = revision if revision is not None else ctx.get("revision")
+    eff_cad = cad_sha256 if cad_sha256 is not None else ctx.get("cad_sha256")
+    eff_purpose = purpose or ctx.get("purpose") or "absolute_accuracy"
+    eff_units = unit_system if unit_system is not None else ctx.get("unit_system")
+
+    checked = [str(c["gate"]) for c in audit.get("checks", [])]
+    skipped = [g for g in _OPTIONAL_AUDIT_GATES if g not in checked]
+    limitations: list[str] = []
+    if eff_cad is None:
+        limitations.append("cad_sha256 not bound (unlinked to CAD revision)")
+    if eff_rev is None:
+        limitations.append("revision not declared")
+    if not eff_mode:
+        limitations.append("operating mode not declared")
+    if eff_units is None:
+        limitations.append("unit_system not declared (units reported as solver_native)")
+    for hdiag in evidence.get("diagnostics", {}).get("heat_time_diagnostics", []):
+        limitations.append(hdiag)
+    if eff_purpose == "absolute_accuracy":
+        limitations.append(
+            "discretization uncertainty (GCI) not attached in single-run extraction; quantities remain DIAGNOSTIC"
+        )
+    else:
+        limitations.append(
+            "comparison purpose: multi-grid sensitivity and decision margin not attached; quantities remain DIAGNOSTIC"
+        )
+    for chk in audit.get("checks", []):
+        if chk.get("status") != "PASS":
+            limitations.append(f"{chk['gate']} failed: {chk['detail']}")
+
+    return units_check.build_triad_envelope(
+        check_type="solver_evidence",
+        status=str(audit["overall"]),
+        input_sha256=str(evidence["primary_artifact"]["sha256"]),
+        checked_items=checked,
+        skipped_checks=skipped,
+        open_limitations=limitations,
+        cad_sha256=eff_cad,
+        revision=eff_rev,
+        modes_checked=[eff_mode] if eff_mode else (),
+    )
 
 
 def _format_human_summary(evidence: dict[str, Any], audit: dict[str, Any]) -> str:
@@ -1070,13 +2269,17 @@ Analysis Type: Static
         p_sta.write_text(ccx_sta, encoding="utf-8")
         p_out.write_text(mapdl_out, encoding="utf-8")
 
-        ev_ccx = extract_solver_evidence(p_dat)
+        ev_ccx = extract_solver_evidence(p_dat, mode="static_1kN", unit_system="SI-m")
         aud_ccx = audit_evidence(ev_ccx, expected_load=1000.0, cad_mass=5.0, min_freq_hz=80.0)
         assert aud_ccx["overall"] == "PASS", aud_ccx
+        assert any(q["quantity_id"] == "reaction_fz_N_FIX" and q["unit"] == "N" for q in ev_ccx["quantities"])
+        assert all(q["status"] == "DIAGNOSTIC" for q in ev_ccx["quantities"])
+        env_ccx = build_solver_triad_envelope(ev_ccx, aud_ccx)
+        assert env_ccx["schema"] == "triad_envelope.v1" and env_ccx["status"] == "PASS"
         aud_ccx_fail = audit_evidence(ev_ccx, expected_load=1500.0)
         assert aud_ccx_fail["overall"] == "FAIL"
 
-        ev_mapdl = extract_solver_evidence(p_out)
+        ev_mapdl = extract_solver_evidence(p_out, mode="static_1kN", unit_system="SI-m")
         aud_mapdl = audit_evidence(ev_mapdl, expected_load=1000.0, cad_mass=5.0)
         assert aud_mapdl["overall"] == "PASS", aud_mapdl
         assert ev_mapdl["model"]["elements"] == 10000
@@ -1084,61 +2287,170 @@ Analysis Type: Static
     print("OK: extract_solver.py self-test passed (CCX + MAPDL).")
 
 
+class _RaisingArgumentParser(argparse.ArgumentParser):
+    """Raise ValueError instead of SystemExit so --json always emits a triad_envelope."""
+
+    def error(self, message: str):
+        raise ValueError(message)
+
+
+class _SingleOptionAction(argparse.Action):
+    """Reject duplicate singleton CLI options instead of silently taking the last value."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        seen = getattr(namespace, "_seen_opts", None)
+        if seen is None:
+            seen = set()
+            setattr(namespace, "_seen_opts", seen)
+        if self.dest in seen:
+            raise ValueError(f"Duplicate CLI option: {option_string}")
+        seen.add(self.dest)
+        setattr(namespace, self.dest, values)
+
+
+def _extract_out_arg(raw_argv: list[str]) -> str | None:
+    for i, tok in enumerate(raw_argv):
+        if tok == "--out" and i + 1 < len(raw_argv) and not raw_argv[i + 1].startswith("-"):
+            return raw_argv[i + 1]
+        if tok.startswith("--out="):
+            val = tok.split("=", 1)[1]
+            return val or None
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    parser = _RaisingArgumentParser(
         description="Extract provenance-tagged evidence from CalculiX (.dat) or Ansys MAPDL (.out) files."
     )
     parser.add_argument("path", nargs="?", help="Path to solver output (.dat or .out). Omit to run self-test.")
-    parser.add_argument("--solver", choices=["auto", "ccx", "mapdl"], default="auto")
+    parser.add_argument("--solver", action=_SingleOptionAction, choices=["auto", "ccx", "mapdl"], default="auto")
     parser.add_argument("--no-siblings", action="store_true", help="Do not inspect sibling .sta/.inp/.err files.")
-    parser.add_argument("--expected-load", type=float, default=None, help="Independent target load resultant.")
-    parser.add_argument("--load-component", choices=["mag", "fx", "fy", "fz"], default="mag")
-    parser.add_argument("--load-set", type=str, default=None, help="Restrict load_parity to this reaction node set.")
-    parser.add_argument("--tol-load", type=float, default=0.01, help="Relative tolerance for load parity (default 0.01).")
-    parser.add_argument("--cad-mass", type=float, default=None, help="Idealized CAD reference mass.")
-    parser.add_argument("--tol-mass", type=float, default=0.02, help="Relative tolerance for CAD/mesh mass parity (default 0.02).")
-    parser.add_argument("--expected-heat", type=float, default=None, help="Net applied heat input Q_in (verified signed against -sum(Q_react)).")
-    parser.add_argument("--heat-set", type=str, default=None, help="Restrict heat_balance to this boundary node set.")
-    parser.add_argument("--tol-heat", type=float, default=0.01)
-    parser.add_argument("--min-buckling-sf", type=float, default=None, help="Minimum required first buckling factor.")
-    parser.add_argument("--min-freq-hz", type=float, default=None, help="Minimum required first modal frequency (Hz).")
-    parser.add_argument("--t-sink-min", type=float, default=None, help="Minimum boundary/sink temperature for thermal bounds check.")
-    parser.add_argument("--t-source-max", type=float, default=None, help="Optional maximum boundary temperature.")
-    parser.add_argument("--tol-temp", type=float, default=0.0)
-    parser.add_argument("--out", type=str, default=None, help="Write full evidence+audit JSON to this file.")
+    parser.add_argument("--mode", action=_SingleOptionAction, type=str, default=None, help="Operating/load mode identifier (e.g. cryo_4K_70K).")
+    parser.add_argument("--revision", action=_SingleOptionAction, type=str, default=None, help="Design/CAD revision identifier (e.g. Rev B).")
+    parser.add_argument("--cad-sha256", action=_SingleOptionAction, type=str, default=None, help="64-hex SHA-256 of the source CAD STEP file.")
+    parser.add_argument(
+        "--purpose",
+        action=_SingleOptionAction,
+        choices=["comparison", "absolute_accuracy"],
+        default="absolute_accuracy",
+        help="Intended use of extracted quantities (default: absolute_accuracy).",
+    )
+    parser.add_argument(
+        "--unit-system",
+        action=_SingleOptionAction,
+        choices=list(units_check.CANONICAL_UNIT_SYSTEMS),
+        default=None,
+        help="Coherent solver unit system (SI-m, mm-t-s, mm-kg-ms).",
+    )
+    parser.add_argument("--temp-unit", action=_SingleOptionAction, choices=["K", "degC"], default="K", help="Temperature unit when --unit-system is set.")
+    parser.add_argument("--expected-load", action=_SingleOptionAction, type=float, default=None, help="Independent target load resultant.")
+    parser.add_argument("--load-component", action=_SingleOptionAction, choices=["mag", "fx", "fy", "fz"], default="mag")
+    parser.add_argument("--load-set", action=_SingleOptionAction, type=str, default=None, help="Restrict load parity to this reaction node set.")
+    parser.add_argument("--tol-load", action=_SingleOptionAction, type=float, default=0.01, help="Relative tolerance for load parity (default 0.01).")
+    parser.add_argument("--cad-mass", action=_SingleOptionAction, type=float, default=None, help="Idealized CAD reference mass.")
+    parser.add_argument("--tol-mass", action=_SingleOptionAction, type=float, default=0.02, help="Relative tolerance for CAD/mesh mass parity (default 0.02).")
+    parser.add_argument("--expected-heat", action=_SingleOptionAction, type=float, default=None, help="Net applied heat input Q_in (verified signed against -sum(Q_react)).")
+    parser.add_argument("--heat-set", action=_SingleOptionAction, type=str, default=None, help="Restrict heat parity to this boundary node set.")
+    parser.add_argument("--tol-heat", action=_SingleOptionAction, type=float, default=0.01)
+    parser.add_argument("--min-buckling-sf", action=_SingleOptionAction, type=float, default=None, help="Minimum required first buckling factor.")
+    parser.add_argument("--min-freq-hz", action=_SingleOptionAction, type=float, default=None, help="Minimum required first modal frequency (Hz).")
+    parser.add_argument("--t-sink-min", action=_SingleOptionAction, type=float, default=None, help="Minimum boundary/sink temperature for thermal bounds check.")
+    parser.add_argument("--t-source-max", action=_SingleOptionAction, type=float, default=None, help="Optional maximum boundary temperature (requires --t-sink-min).")
+    parser.add_argument("--tol-temp", action=_SingleOptionAction, type=float, default=0.0)
+    parser.add_argument("--out", action=_SingleOptionAction, type=str, default=None, help="Write full evidence+audit JSON to this file.")
     parser.add_argument("--json", action="store_true", help="Print full JSON to stdout instead of concise findings.")
-    args = parser.parse_args(argv)
+
+    def _emit_usage_error(msg: str, want_json: bool, out_path: str | None = None) -> int:
+        err_env = units_check.build_triad_envelope(
+            check_type="solver_evidence",
+            status="USAGE_ERROR",
+            input_sha256=units_check.canonical_input_sha256({"argv": raw_argv}),
+            checked_items=[],
+            skipped_checks=["solver_health", *_OPTIONAL_AUDIT_GATES],
+            open_limitations=[msg],
+        )
+        err_payload = {
+            "status": "USAGE_ERROR",
+            "error": msg,
+            "triad_envelope": err_env,
+            "audit": {"overall": "USAGE_ERROR", "passed": 0, "failed": 0, "checks": []},
+        }
+        serialized_err = json.dumps(err_payload, indent=2, ensure_ascii=False, allow_nan=False)
+        if out_path:
+            out_p = Path(out_path)
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(serialized_err + "\n", encoding="utf-8")
+        if want_json:
+            print(serialized_err)
+        else:
+            print(f"error: {msg}", file=sys.stderr)
+        return 2
+
+    try:
+        args = parser.parse_args(raw_argv)
+    except ValueError as exc:
+        return _emit_usage_error(str(exc), "--json" in raw_argv, _extract_out_arg(raw_argv))
 
     if args.path is None:
         _selftest()
         return 0
 
-    ev = extract_solver_evidence(args.path, solver=args.solver, include_siblings=not args.no_siblings)
-    aud = audit_evidence(
-        ev,
-        expected_load=args.expected_load,
-        load_component=args.load_component,
-        load_set=args.load_set,
-        tol_load=args.tol_load,
-        cad_mass=args.cad_mass,
-        tol_mass=args.tol_mass,
-        expected_heat=args.expected_heat,
-        heat_set=args.heat_set,
-        tol_heat=args.tol_heat,
-        min_buckling_sf=args.min_buckling_sf,
-        min_freq_hz=args.min_freq_hz,
-        t_sink_min=args.t_sink_min,
-        t_source_max=args.t_source_max,
-        tol_temp=args.tol_temp,
-    )
-    payload = {"evidence": ev, "audit": aud}
+    try:
+        ev = extract_solver_evidence(
+            args.path,
+            solver=args.solver,
+            include_siblings=not args.no_siblings,
+            mode=args.mode,
+            revision=args.revision,
+            cad_sha256=args.cad_sha256,
+            purpose=args.purpose,
+            unit_system=args.unit_system,
+            temp_unit=args.temp_unit,
+        )
+        aud = audit_evidence(
+            ev,
+            expected_load=args.expected_load,
+            load_component=args.load_component,
+            load_set=args.load_set,
+            tol_load=args.tol_load,
+            cad_mass=args.cad_mass,
+            tol_mass=args.tol_mass,
+            expected_heat=args.expected_heat,
+            heat_set=args.heat_set,
+            tol_heat=args.tol_heat,
+            min_buckling_sf=args.min_buckling_sf,
+            min_freq_hz=args.min_freq_hz,
+            t_sink_min=args.t_sink_min,
+            t_source_max=args.t_source_max,
+            tol_temp=args.tol_temp,
+        )
+        envelope = build_solver_triad_envelope(
+            ev,
+            aud,
+            mode=args.mode,
+            revision=args.revision,
+            cad_sha256=args.cad_sha256,
+            purpose=args.purpose,
+            unit_system=args.unit_system,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        return _emit_usage_error(str(exc), bool(args.json), args.out)
+
+    payload = {
+        "status": aud["overall"],
+        "triad_envelope": envelope,
+        "evidence": ev,
+        "audit": aud,
+    }
+    serialized = json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False)
     if args.out:
         out_p = Path(args.out)
         out_p.parent.mkdir(parents=True, exist_ok=True)
-        out_p.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        out_p.write_text(serialized + "\n", encoding="utf-8")
 
     if args.json:
-        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        print(serialized)
     else:
         print(_format_human_summary(ev, aud))
     return 0 if aud["overall"] == "PASS" else 2

@@ -25,6 +25,7 @@ import rainflow     # noqa: E402
 import mac          # noqa: E402
 import hourglass_check  # noqa: E402
 import extract_solver   # noqa: E402
+import clearance_evidence  # noqa: E402
 
 
 # --------------------------------------------------------------------------- #
@@ -1350,6 +1351,1140 @@ def test_yplus_rejects_nan_and_inf():
         yplus.estimate_first_cell(float("nan"), 50.0, 1.0, 1.225, 1.81e-5)
     with pytest.raises(ValueError):
         yplus.estimate_first_cell(1.0, float("inf"), 1.0, 1.225, 1.81e-5)
+
+
+# --------------------------------------------------------------------------- #
+# Triad 1.0 contract: triad_envelope.v1, femis.quantity.v1, multi-step heat,
+# load_drift_vs_gci_check, gci envelope, and working_clearance_fem.v1
+# --------------------------------------------------------------------------- #
+def test_triad_envelope_builder_and_version_sync():
+    import json
+
+    repo_root = Path(__file__).resolve().parent.parent
+    sidx = json.loads((repo_root / "skills_index.json").read_text(encoding="utf-8"))
+    assert units_check.TOOL_VERSION == sidx["version"]
+
+    sha_in = "a" * 64
+    sha_cad = "B" * 64
+    env = units_check.build_triad_envelope(
+        check_type="solver_evidence",
+        status="PASS",
+        input_sha256=sha_in,
+        cad_sha256=sha_cad,
+        revision="Rev B",
+        modes_checked=["cryo_4K_70K", "cryo_4K_70K"],
+        checked_items=["solver_health", "load_parity"],
+        skipped_checks=["buckling_margin"],
+        open_limitations=[],
+    )
+    assert env["schema"] == "triad_envelope.v1"
+    assert env["tool"] == "femis"
+    assert env["tool_version"] == sidx["version"]
+    assert env["check_type"] == "solver_evidence"
+    assert env["cad_sha256"] == "b" * 64
+    assert env["modes_checked"] == ["cryo_4K_70K"]
+    assert env["status"] == "PASS"
+
+    with pytest.raises(ValueError):
+        units_check.build_triad_envelope(
+            check_type="ssot_bom", status="PASS", input_sha256=sha_in, checked_items=["x"]
+        )
+    with pytest.raises(ValueError):
+        units_check.build_triad_envelope(
+            check_type="solver_evidence", status="APPROVED", input_sha256=sha_in, checked_items=["x"]
+        )
+    with pytest.raises(ValueError):
+        units_check.build_triad_envelope(
+            check_type="solver_evidence", status="PASS", input_sha256="not-a-sha", checked_items=["x"]
+        )
+    with pytest.raises(ValueError):
+        units_check.build_triad_envelope(
+            check_type="solver_evidence", status="PASS", input_sha256=sha_in, checked_items="solver_health"
+        )
+
+
+def test_extract_solver_triad_envelope_and_top_level_status(tmp_path, capsys):
+    import json
+
+    dat = tmp_path / "case.dat"
+    log = tmp_path / "case.log"
+    out_json = tmp_path / "report.json"
+    cad_sha = "c" * 64
+    dat.write_text(
+        "                        S T E P       1\n"
+        "                                INCREMENT     1\n"
+        " total force (fx,fy,fz) for set N_FIX and time  0.1000000E+01\n"
+        "        0.000000E+00  0.000000E+00  1.285829E+03\n",
+        encoding="utf-8",
+    )
+    log.write_text(" Job finished\n", encoding="utf-8")
+
+    rc = extract_solver.main([
+        str(dat),
+        "--expected-load", "1285.829",
+        "--load-component", "fz",
+        "--mode", "vacuum_1bar",
+        "--revision", "Rev 3",
+        "--cad-sha256", cad_sha,
+        "--purpose", "absolute_accuracy",
+        "--unit-system", "SI-m",
+        "--out", str(out_json),
+        "--json",
+    ])
+    assert rc == 0
+    stdout_payload = json.loads(capsys.readouterr().out)
+    file_payload = json.loads(out_json.read_text(encoding="utf-8"))
+    assert stdout_payload == file_payload
+    assert stdout_payload["status"] == "PASS"
+    assert stdout_payload["audit"]["overall"] == "PASS"
+
+    env = stdout_payload["triad_envelope"]
+    assert env["schema"] == "triad_envelope.v1"
+    assert env["tool"] == "femis"
+    assert env["check_type"] == "solver_evidence"
+    assert env["status"] == "PASS"
+    assert env["revision"] == "Rev 3"
+    assert env["cad_sha256"] == cad_sha
+    assert env["input_sha256"] == stdout_payload["evidence"]["primary_artifact"]["sha256"]
+    assert env["modes_checked"] == ["vacuum_1bar"]
+    assert "solver_health" in env["checked_items"]
+    assert "load_parity" in env["checked_items"]
+    assert "heat_balance" in env["skipped_checks"]
+
+    # Failing audit emits top-level FAIL and matching envelope FAIL.
+    rc_fail = extract_solver.main([str(dat), "--expected-load", "5000.0", "--json"])
+    fail_payload = json.loads(capsys.readouterr().out)
+    assert rc_fail == 2
+    assert fail_payload["status"] == "FAIL"
+    assert fail_payload["triad_envelope"]["status"] == "FAIL"
+
+    # Bad --cad-sha256 fails closed with USAGE_ERROR.
+    rc_bad = extract_solver.main([str(dat), "--cad-sha256", "xyz", "--json"])
+    bad_payload = json.loads(capsys.readouterr().out)
+    assert rc_bad == 2
+    assert bad_payload["status"] == "USAGE_ERROR"
+
+
+def test_extract_solver_quantities_v1_schema_and_qualification(tmp_path):
+    dat = tmp_path / "full.dat"
+    inp = tmp_path / "full.inp"
+    log = tmp_path / "full.log"
+    cad_sha = "d" * 64
+    inp.write_text("*NODE\n1, 0, 0, 0\n*ELEMENT, TYPE=C3D10\n1, 1,1,1,1,1,1,1,1,1,1\n", encoding="utf-8")
+    dat.write_text(
+        "                        S T E P       1\n"
+        "                                INCREMENT     1\n"
+        " total force (fx,fy,fz) for set N_FIX and time  0.1000000E+01\n"
+        "        1.000000E+01 -2.000000E+01  1.285829E+03\n"
+        " total heat generation for set N_SINK and time  0.1000000E+01\n"
+        "       -1.700000E+01\n"
+        " temperatures for set N_ALL and time  0.1000000E+01\n"
+        "      1  4.200000E+00\n"
+        "      2  6.850000E+01\n"
+        "     E I G E N V A L U E   O U T P U T\n"
+        "      1   0.3947842E+06   0.6283185E+03   0.1000000E+03   0.0000000E+00\n"
+        "     B U C K L I N G   F A C T O R   O U T P U T\n"
+        "      1   4.250000E+00\n"
+        "     T O T A L   E F F E C T I V E   M A S S\n"
+        "          0.5000000E+01   0.5000000E+01   0.5000000E+01   0.1E+00   0.1E+00   0.1E+00\n",
+        encoding="utf-8",
+    )
+    log.write_text(" Job finished\n", encoding="utf-8")
+
+    ev = extract_solver.extract_solver_evidence(
+        dat, mode="cryo_4K_70K", cad_sha256=cad_sha, purpose="absolute_accuracy", unit_system="SI-m"
+    )
+    qmap = {q["quantity_id"]: q for q in ev["quantities"]}
+    expected_ids = {
+        "reaction_fx_N_FIX", "reaction_fy_N_FIX", "reaction_fz_N_FIX", "reaction_mag_N_FIX",
+        "heat_flow_net", "mode_1_hz", "buckling_factor_1", "total_mass", "temp_min", "temp_max",
+    }
+    assert expected_ids.issubset(qmap.keys())
+    required_keys = {
+        "schema", "quantity_id", "physical_meaning", "value", "unit", "location",
+        "mode", "step", "increment", "time", "method", "purpose", "uncertainty",
+        "load_drift_rel", "sensitivity_margin_note", "source_ref", "source_sha256",
+        "cad_sha256", "mesh_sha256", "provenance", "status",
+    }
+    for q in ev["quantities"]:
+        assert required_keys.issubset(q.keys())
+        assert q["schema"] == "femis.quantity.v1"
+        assert q["provenance"] == "computed_solver"
+        assert q["status"] == "DIAGNOSTIC"
+        assert q["cad_sha256"] == cad_sha
+        assert q["mesh_sha256"] == ev["siblings"]["inp"]["sha256"]
+        assert q["source_sha256"] == ev["primary_artifact"]["sha256"]
+        assert set(q["uncertainty"].keys()) == {"kind", "half_width", "unit", "coverage_factor"}
+
+    assert qmap["reaction_fz_N_FIX"]["unit"] == "N"
+    assert qmap["reaction_fz_N_FIX"]["source_ref"] == "full.dat:4"
+    assert qmap["heat_flow_net"]["unit"] == "W"
+    assert qmap["mode_1_hz"]["unit"] == "Hz"
+    assert qmap["buckling_factor_1"]["unit"] == "dimensionless"
+    assert qmap["total_mass"]["unit"] == "kg"
+    assert qmap["temp_min"]["value"] == pytest.approx(4.2) and qmap["temp_min"]["unit"] == "K"
+    assert qmap["temp_max"]["value"] == pytest.approx(68.5) and qmap["temp_max"]["unit"] == "K"
+
+    # Qualification promotes ONLY when all gates pass; agent_assumption always blocks.
+    q_ok = extract_solver.qualify_quantity(
+        qmap["temp_max"],
+        solver_health_passed=True,
+        balance_passed=True,
+        load_drift_passed=True,
+        fixed_location_verified=True,
+        physical_basis_verified=True,
+        gci_passed=True,
+        uncertainty_half_width=0.5,
+        coverage_factor=1.25,
+        load_drift_rel=0.0002,
+    )
+    assert q_ok["status"] == "QUALIFIED"
+    assert q_ok["uncertainty"]["half_width"] == pytest.approx(0.5)
+
+    q_agent = dict(qmap["temp_max"], provenance="agent_assumption")
+    q_blocked = extract_solver.qualify_quantity(
+        q_agent,
+        solver_health_passed=True,
+        balance_passed=True,
+        load_drift_passed=True,
+        fixed_location_verified=True,
+        physical_basis_verified=True,
+        gci_passed=True,
+        uncertainty_half_width=0.5,
+    )
+    assert q_blocked["status"] == "DIAGNOSTIC"
+
+    # Without unit_system declared, units stay solver_native and cannot qualify.
+    ev_nounit = extract_solver.extract_solver_evidence(dat, cad_sha256=cad_sha)
+    t_raw = [q for q in ev_nounit["quantities"] if q["quantity_id"] == "temp_max"][0]
+    assert t_raw["unit"] == "solver_native"
+    t_no_q = extract_solver.qualify_quantity(
+        t_raw,
+        solver_health_passed=True,
+        balance_passed=True,
+        load_drift_passed=True,
+        fixed_location_verified=True,
+        physical_basis_verified=True,
+        gci_passed=True,
+        uncertainty_half_width=0.5,
+    )
+    assert t_no_q["status"] == "DIAGNOSTIC"
+
+
+def test_extract_solver_multistep_heat_balance_never_sums_across_steps_or_times(tmp_path):
+    # Case A: clean 2-step transient where both ports appear in both steps.
+    dat_ok = tmp_path / "transient_ok.dat"
+    log_ok = tmp_path / "transient_ok.log"
+    dat_ok.write_text(
+        "                        S T E P       1\n"
+        "                                INCREMENT     1\n"
+        " total heat generation for set N_HOT and time  0.5000000E+00\n"
+        "        5.000000E+00\n"
+        " total heat generation for set N_COLD and time  0.5000000E+00\n"
+        "       -1.200000E+01\n"
+        "                        S T E P       2\n"
+        "                                INCREMENT     1\n"
+        " total heat generation for set N_HOT and time  0.1000000E+01\n"
+        "        3.000000E+00\n"
+        " total heat generation for set N_COLD and time  0.1000000E+01\n"
+        "       -2.000000E+01\n",
+        encoding="utf-8",
+    )
+    log_ok.write_text(" Job finished\n", encoding="utf-8")
+    ev_ok = extract_solver.extract_solver_evidence(dat_ok, unit_system="SI-m")
+    by_step = ev_ok["results"]["heat_balance_by_step"]
+    assert len(by_step) == 2
+    assert by_step[0]["step"] == 1 and by_step[0]["time"] == pytest.approx(0.5)
+    assert by_step[0]["net_heat_flow"] == pytest.approx(-7.0)
+    assert by_step[1]["step"] == 2 and by_step[1]["time"] == pytest.approx(1.0)
+    assert by_step[1]["net_heat_flow"] == pytest.approx(-17.0)
+    assert ev_ok["diagnostics"]["heat_time_mismatch"] is False
+    # Audit evaluates ONLY final (step=2, inc=1, time=1.0) -> -17 W matches +17 W input.
+    assert extract_solver.audit_evidence(ev_ok, expected_heat=17.0)["overall"] == "PASS"
+    assert extract_solver.audit_evidence(ev_ok, expected_heat=24.0)["overall"] == "FAIL"
+
+    # Case B: mismatched timestamps inside the same (step, increment) with split ports -> FAIL closed!
+    dat_bad = tmp_path / "mismatch_time.dat"
+    log_bad = tmp_path / "mismatch_time.log"
+    dat_bad.write_text(
+        "                        S T E P       1\n"
+        "                                INCREMENT     1\n"
+        " total heat generation for set N_HOT and time  0.5000000E+00\n"
+        "        3.000000E+00\n"
+        " total heat generation for set N_COLD and time  0.1000000E+01\n"
+        "       -2.000000E+01\n",
+        encoding="utf-8",
+    )
+    log_bad.write_text(" Job finished\n", encoding="utf-8")
+    ev_bad = extract_solver.extract_solver_evidence(dat_bad, unit_system="SI-m")
+    assert len(ev_bad["results"]["heat_balance_by_step"]) == 2
+    assert ev_bad["diagnostics"]["heat_time_mismatch"] is True
+    assert len(ev_bad["diagnostics"]["heat_time_diagnostics"]) >= 1
+    aud_bad = extract_solver.audit_evidence(ev_bad, expected_heat=17.0)
+    assert aud_bad["overall"] == "FAIL"
+    assert any("mismatched steps/times" in c["detail"] for c in aud_bad["checks"])
+
+    # Case C: MAPDL multi-load-step heat flows separated strictly by (LOAD STEP, SUBSTEP, TIME).
+    out_m = tmp_path / "thermal_mapdl.out"
+    out_m.write_text(
+        " SET COMMAND GOT LOAD STEP=     1  SUBSTEP=     1  CUMULATIVE ITERATION=     1\n"
+        "   TIME/FREQUENCY=  0.50000\n"
+        " *GET  Q1        FROM  FSUM  ITEM=ITEM HEAT  VALUE=  -8.0000\n"
+        " SET COMMAND GOT LOAD STEP=     2  SUBSTEP=     1  CUMULATIVE ITERATION=     2\n"
+        "   TIME/FREQUENCY=  1.0000\n"
+        " *GET  Q2        FROM  FSUM  ITEM=ITEM HEAT  VALUE=  -17.0000\n"
+        " NUMBER OF ERROR   MESSAGES ENCOUNTERED=          0\n"
+        " |                               RUN COMPLETED                                 |\n",
+        encoding="utf-8",
+    )
+    ev_m = extract_solver.extract_solver_evidence(out_m, unit_system="SI-m")
+    assert len(ev_m["results"]["heat_balance_by_step"]) == 2
+    assert ev_m["results"]["heat_balance_by_step"][-1]["net_heat_flow"] == pytest.approx(-17.0)
+    assert extract_solver.audit_evidence(ev_m, expected_heat=17.0)["overall"] == "PASS"
+
+
+def test_units_load_drift_vs_gci_check_fake_convergence_and_margin():
+    from decimal import Decimal
+
+    # Clean case: tiny load drift (0.05%), GCI 1.0%, fine change 0.8%, margin OK.
+    ok = units_check.load_drift_vs_gci_check(
+        0.0005, 1.0, qoi_change_21_pct=0.8, qoi_value=65.0, limit=70.0, op="<=", mode="cryo_4K_70K"
+    )
+    assert ok["status"] == "PASS"
+    assert ok["drift_contaminated"] is False
+    assert ok["margin_passed"] is True
+    assert ok["blocks_qualification"] is False
+    assert ok["claim_status"] == "DIAGNOSTIC"  # single gate never auto-promotes to QUALIFIED
+    assert ok["triad_envelope"]["check_type"] == "units_parity"
+    assert ok["triad_envelope"]["status"] == "PASS"
+
+    # Fake convergence: 0.8% load drift vs 0.8% fine-pair QoI change -> FAIL / DIAGNOSTIC.
+    fake = units_check.load_drift_vs_gci_check(0.008, 1.0, qoi_change_21_pct=0.8)
+    assert fake["status"] == "FAIL"
+    assert fake["claim_status"] == "DIAGNOSTIC"
+    assert fake["drift_contaminated"] is True
+    assert fake["blocks_qualification"] is True
+    assert fake["triad_envelope"]["status"] == "FAIL"
+
+    # Nonlinear sensitivity amplification (S=3): 0.1% load drift -> 0.3% QoI drift >= 20% of 1.0% GCI.
+    sens_fail = units_check.load_drift_vs_gci_check(0.001, 1.0, load_sensitivity=3.0)
+    assert sens_fail["status"] == "FAIL"
+    assert sens_fail["drift_contaminated"] is True
+
+    # Nominal passes (69 <= 70), but value + uncertainty (69 + 1.38 + ...) > 70 -> FAIL / DIAGNOSTIC.
+    margin_fail = units_check.load_drift_vs_gci_check(
+        0.0005, 2.0, qoi_value=69.0, limit=70.0, op="<="
+    )
+    assert margin_fail["drift_contaminated"] is False
+    assert margin_fail["margin_passed"] is False
+    assert margin_fail["status"] == "FAIL"
+    assert margin_fail["claim_status"] == "DIAGNOSTIC"
+
+    # Exact Fraction boundary: 68 + 1.36 + 0.068 + 0.572 == 70.0 <= 70.0 -> PASS; limit 69.9999 -> FAIL.
+    b_ok = units_check.load_drift_vs_gci_check(
+        Decimal("0.001"), Decimal("2.0"),
+        qoi_value=Decimal("68.0"), limit=Decimal("70.0"),
+        u_other_abs=Decimal("0.572"),
+    )
+    assert b_ok["status"] == "PASS" and b_ok["margin_abs"] == pytest.approx(0.0)
+    b_fail = units_check.load_drift_vs_gci_check(
+        Decimal("0.001"), Decimal("2.0"),
+        qoi_value=Decimal("68.0"), limit=Decimal("69.999999"),
+        u_other_abs=Decimal("0.572"),
+    )
+    assert b_fail["status"] == "FAIL" and b_fail["margin_passed"] is False
+
+    # Lower-bound check (op=">="), e.g. minimum clearance / buckling factor.
+    lb_ok = units_check.load_drift_vs_gci_check(0.0005, 1.0, qoi_value=5.0, limit=4.5, op=">=")
+    assert lb_ok["status"] == "PASS"
+    lb_fail = units_check.load_drift_vs_gci_check(0.0005, 2.0, qoi_value=4.55, limit=4.5, op=">=")
+    assert lb_fail["status"] == "FAIL"
+
+    # Zero QoI requires explicit gci_fine_abs (and u_load_abs when drift > 0).
+    z_ok = units_check.load_drift_vs_gci_check(
+        0.0, 1.0, qoi_value=0.0, limit=1.0, gci_fine_abs=0.5
+    )
+    assert z_ok["status"] == "PASS"
+    with pytest.raises(ValueError):
+        units_check.load_drift_vs_gci_check(0.0, 1.0, qoi_value=0.0, limit=1.0)
+    with pytest.raises(ValueError):
+        units_check.load_drift_vs_gci_check(-0.01, 1.0)
+    with pytest.raises(ValueError):
+        units_check.load_drift_vs_gci_check(0.001, 0.0)
+    with pytest.raises(ValueError):
+        units_check.load_drift_vs_gci_check(0.001, 1.0, qoi_value=10.0, limit=20.0, op="<")
+
+
+def test_gci_json_emits_triad_envelope_v1(capsys):
+    import json
+
+    cad_sha = "e" * 64
+    rc = gci.main([
+        "1", "100.1", "2", "100.4", "4", "101.6",
+        "--formal-order", "2",
+        "--mode", "cryo_4K_70K",
+        "--revision", "Rev B",
+        "--cad-sha256", cad_sha,
+        "--json",
+    ])
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert payload["status"] == "PASS"
+    env = payload["triad_envelope"]
+    assert env["schema"] == "triad_envelope.v1"
+    assert env["tool"] == "femis"
+    assert env["check_type"] == "gci_convergence"
+    assert env["status"] == payload["status"] == "PASS"
+    assert env["cad_sha256"] == cad_sha
+    assert env["revision"] == "Rev B"
+    assert env["modes_checked"] == ["cryo_4K_70K"]
+    assert len(env["input_sha256"]) == 64
+    assert "formal_order_corroboration" in env["checked_items"]
+    assert "four_grid_corroboration" in env["skipped_checks"]
+
+    # Reject bad --cad-sha256 cleanly.
+    rc_bad = gci.main(["1", "100.1", "2", "100.4", "4", "101.6", "--cad-sha256", "bad", "--json"])
+    bad_p = json.loads(capsys.readouterr().out)
+    assert rc_bad == 2 and bad_p["status"] == "ERROR"
+
+
+def test_clearance_evidence_working_clearance_fem_v1_and_agent_assumption_block(tmp_path, capsys):
+    import json
+
+    cad_sha = "1" * 64
+    sol_sha = "2" * 64
+
+    # All 4 allowed uncertainty_kind values accepted.
+    for ukind in ("gci_bound", "sensitivity_bound", "statistical_ci", "interval_bound"):
+        rec = clearance_evidence.build_working_clearance_fem(
+            clearance_id="shield_s1_to_vessel_radial",
+            cad_sha256=cad_sha,
+            solver_sha256=sol_sha,
+            mode="cryo_4K_70K",
+            dg_thermal_um=650,
+            dg_mech_um=150,
+            u_num_um=100,
+            uncertainty_kind=ukind,
+            revision="Rev B",
+            qualified=True,
+        )
+        assert rec["schema"] == "working_clearance_fem.v1"
+        assert rec["status"] == "QUALIFIED"
+        assert rec["triad_envelope"]["check_type"] == "working_clearance_fem"
+        assert rec["triad_envelope"]["status"] == "QUALIFIED"
+        clearance_evidence.validate_working_clearance_fem(rec)
+
+    # agent_assumption on ANY parameter MUST block QUALIFIED -> DIAGNOSTIC!
+    for bad_key in ("dg_thermal_um", "dg_mech_um", "u_num_um"):
+        prov = {
+            "dg_thermal_um": "computed_solver",
+            "dg_mech_um": "computed_solver",
+            "u_num_um": "computed_solver",
+        }
+        prov[bad_key] = "agent_assumption"
+        blocked = clearance_evidence.build_working_clearance_fem(
+            clearance_id="shield_s1_to_vessel_radial",
+            cad_sha256=cad_sha,
+            solver_sha256=sol_sha,
+            mode="cryo_4K_70K",
+            dg_thermal_um=650,
+            dg_mech_um=150,
+            u_num_um=100,
+            uncertainty_kind="gci_bound",
+            provenance=prov,
+            qualified=True,
+        )
+        assert blocked["status"] == "DIAGNOSTIC"
+        assert blocked["triad_envelope"]["status"] == "DIAGNOSTIC"
+        assert any("agent_assumption" in x for x in blocked["triad_envelope"]["open_limitations"])
+        clearance_evidence.validate_working_clearance_fem(blocked)
+
+        # Forging status="QUALIFIED" on an agent_assumption record fails validator!
+        forged = json.loads(json.dumps(blocked))
+        forged["status"] = "QUALIFIED"
+        forged["triad_envelope"]["status"] = "QUALIFIED"
+        with pytest.raises(ValueError):
+            clearance_evidence.validate_working_clearance_fem(forged)
+
+    # gci_bound with u_num_um == 0 blocks QUALIFIED; load_drift_contaminated blocks QUALIFIED.
+    zero_u = clearance_evidence.build_working_clearance_fem(
+        clearance_id="gap1", cad_sha256=cad_sha, solver_sha256=sol_sha,
+        mode="cryo", dg_thermal_um=100, dg_mech_um=50, u_num_um=0,
+        uncertainty_kind="gci_bound", qualified=True,
+    )
+    assert zero_u["status"] == "DIAGNOSTIC"
+    drift_blk = clearance_evidence.build_working_clearance_fem(
+        clearance_id="gap1", cad_sha256=cad_sha, solver_sha256=sol_sha,
+        mode="cryo", dg_thermal_um=100, dg_mech_um=50, u_num_um=10,
+        uncertainty_kind="gci_bound", qualified=True, load_drift_contaminated=True,
+    )
+    assert drift_blk["status"] == "DIAGNOSTIC"
+
+    # Reject non-int, bool, negative, invalid uncertainty_kind, invalid hash.
+    with pytest.raises(ValueError):
+        clearance_evidence.build_working_clearance_fem(
+            clearance_id="gap1", cad_sha256=cad_sha, solver_sha256=sol_sha,
+            mode="cryo", dg_thermal_um=-1, dg_mech_um=0, u_num_um=10,
+        )
+    with pytest.raises(ValueError):
+        clearance_evidence.build_working_clearance_fem(
+            clearance_id="gap1", cad_sha256=cad_sha, solver_sha256=sol_sha,
+            mode="cryo", dg_thermal_um=10.5, dg_mech_um=0, u_num_um=10,  # type: ignore[arg-type]
+        )
+    with pytest.raises(ValueError):
+        clearance_evidence.build_working_clearance_fem(
+            clearance_id="gap1", cad_sha256=cad_sha, solver_sha256=sol_sha,
+            mode="cryo", dg_thermal_um=True, dg_mech_um=0, u_num_um=10,  # type: ignore[arg-type]
+        )
+    with pytest.raises(ValueError):
+        clearance_evidence.build_working_clearance_fem(
+            clearance_id="gap1", cad_sha256=cad_sha, solver_sha256=sol_sha,
+            mode="cryo", dg_thermal_um=10, dg_mech_um=0, u_num_um=10,
+            uncertainty_kind="empirical_spread",
+        )
+
+    # CLI hashing from files + fail-closed exit 2 when --qualified is downgraded.
+    cad_f = tmp_path / "model.step"
+    sol_f = tmp_path / "solve.dat"
+    out_f = tmp_path / "clearance.json"
+    cad_f.write_text("ISO-10303-21;\n", encoding="utf-8")
+    sol_f.write_text("STEP 1\n", encoding="utf-8")
+
+    rc_ok = clearance_evidence.main([
+        "--clearance-id", "shield_s1_to_vessel_radial",
+        "--mode", "cryo_4K_70K",
+        "--cad-file", str(cad_f),
+        "--solver-file", str(sol_f),
+        "--dg-thermal-um", "650",
+        "--dg-mech-um", "150",
+        "--u-num-um", "100",
+        "--uncertainty-kind", "gci_bound",
+        "--revision", "Rev B",
+        "--qualified",
+        "--out", str(out_f),
+        "--json",
+    ])
+    cli_ok = json.loads(capsys.readouterr().out)
+    assert rc_ok == 0
+    assert cli_ok["status"] == "QUALIFIED"
+    assert out_f.is_file()
+
+    rc_block = clearance_evidence.main([
+        "--clearance-id", "shield_s1_to_vessel_radial",
+        "--mode", "cryo_4K_70K",
+        "--cad-file", str(cad_f),
+        "--solver-file", str(sol_f),
+        "--dg-thermal-um", "650",
+        "--dg-mech-um", "150",
+        "--u-num-um", "100",
+        "--prov-mech", "agent_assumption",
+        "--qualified",
+        "--json",
+    ])
+    cli_block = json.loads(capsys.readouterr().out)
+    assert rc_block == 2
+    assert cli_block["status"] == "DIAGNOSTIC"
+
+
+# --------------------------------------------------------------------------- #
+# Adversarial regressions (GPT-6.3-Astra P0/P1 audit findings)
+# --------------------------------------------------------------------------- #
+def test_astra_p0_1_canonical_envelope_statuses_and_usage_error_envelopes(tmp_path, capsys):
+    import json
+
+    # Strict §3 status enum excludes REJECT and MARGINAL.
+    sha = "a" * 64
+    for bad_st in ("REJECT", "MARGINAL", "ERROR"):
+        with pytest.raises(ValueError):
+            units_check.build_triad_envelope(
+                check_type="gci_convergence", status=bad_st, input_sha256=sha, checked_items=["x"]
+            )
+
+    # GCI REJECT -> envelope status FAIL (legacy top-level preserved; --canonical-status normalizes both).
+    rc_rej = gci.main(["1", "100", "2", "101", "4", "100", "--json"])
+    p_rej = json.loads(capsys.readouterr().out)
+    assert rc_rej == 2 and p_rej["status"] == "REJECT"
+    assert p_rej["canonical_status"] == "FAIL" and p_rej["triad_envelope"]["status"] == "FAIL"
+
+    rc_can = gci.main(["1", "100", "2", "101", "4", "100", "--canonical-status", "--json"])
+    p_can = json.loads(capsys.readouterr().out)
+    assert rc_can == 2 and p_can["status"] == "FAIL" and p_can["triad_envelope"]["status"] == "FAIL"
+
+    # GCI MARGINAL -> envelope status WARN.
+    rc_mar = gci.main(["1", "100.1", "2", "100.4", "4", "101.6", "--formal-order", "1", "--json"])
+    p_mar = json.loads(capsys.readouterr().out)
+    assert rc_mar == 3 and p_mar["status"] == "MARGINAL" and p_mar["triad_envelope"]["status"] == "WARN"
+
+    # GCI zero-signal INCONCLUSIVE does not claim observed_order_p or formal_order_corroboration checked.
+    rc_inc = gci.main(["1", "1", "2", "1", "4", "1", "--formal-order", "2", "--json"])
+    p_inc = json.loads(capsys.readouterr().out)
+    assert rc_inc == 1 and p_inc["triad_envelope"]["status"] == "INCONCLUSIVE"
+    assert "observed_order_p" in p_inc["triad_envelope"]["skipped_checks"]
+    assert "formal_order_corroboration" in p_inc["triad_envelope"]["skipped_checks"]
+
+    # GCI CLI error emits valid triad_envelope with USAGE_ERROR, and rejects option-as-value.
+    for bad_argv in (
+        ["1", "1", "2", "2", "4", "6", "--json", "--json"],
+        ["1", "100.1", "2", "100.4", "4", "101.6", "--mode", "--json"],
+        ["1", "100.1", "2", "100.4", "4", "101.6", "--mode", "--mode", "--json"],
+    ):
+        rc_e = gci.main(bad_argv)
+        pe = json.loads(capsys.readouterr().out)
+        assert rc_e == 2
+        assert pe["triad_envelope"]["schema"] == "triad_envelope.v1"
+        assert pe["triad_envelope"]["status"] == "USAGE_ERROR"
+
+    # extract_solver.py and clearance_evidence.py emit triad_envelope on USAGE_ERROR.
+    dat = tmp_path / "ok.dat"
+    dat.write_text("S T E P 1\n", encoding="utf-8")
+    assert extract_solver.main([str(dat), "--cad-sha256", "bad", "--json"]) == 2
+    es_err = json.loads(capsys.readouterr().out)
+    assert es_err["status"] == "USAGE_ERROR" and es_err["triad_envelope"]["status"] == "USAGE_ERROR"
+
+    assert clearance_evidence.main([
+        "--clearance-id", "c1", "--mode", "m1",
+        "--cad-sha256", "bad", "--solver-sha256", sha,
+        "--dg-thermal-um", "10", "--dg-mech-um", "5", "--u-num-um", "2", "--json",
+    ]) == 2
+    cl_err = json.loads(capsys.readouterr().out)
+    assert cl_err["status"] == "USAGE_ERROR" and cl_err["triad_envelope"]["status"] == "USAGE_ERROR"
+
+
+def test_astra_p0_2_and_p0_8_mapdl_inline_time_reset_and_fsum_grouping(tmp_path):
+    # Inline TIME= on LOAD STEP line separates snapshots cleanly (never sums -8 + -9 = -17!).
+    out = tmp_path / "inline_time.out"
+    out.write_text(
+        " LOAD STEP=1 SUBSTEP=1 TIME=1\n"
+        " *GET Q FROM FSUM ITEM=ITEM HEAT VALUE= -8\n"
+        " *GET RFX FROM FSUM ITEM=ITEM FX VALUE= 100\n"
+        " LOAD STEP=1 SUBSTEP=1 TIME=2\n"
+        " *GET Q FROM FSUM ITEM=ITEM HEAT VALUE= -9\n"
+        " *GET RFX FROM FSUM ITEM=ITEM FX VALUE= 200\n"
+        " NUMBER OF ERROR MESSAGES ENCOUNTERED= 0\n"
+        " | RUN COMPLETED |\n",
+        encoding="utf-8",
+    )
+    ev = extract_solver.extract_solver_evidence(out, unit_system="SI-m")
+    assert len(ev["results"]["heat_balance_by_step"]) == 2
+    assert extract_solver.audit_evidence(ev, expected_heat=17.0)["overall"] == "FAIL"
+    assert extract_solver.audit_evidence(ev, expected_heat=9.0)["overall"] == "PASS"
+    assert extract_solver.audit_evidence(ev, expected_load=300.0, load_component="fx")["overall"] == "FAIL"
+    assert extract_solver.audit_evidence(ev, expected_load=200.0, load_component="fx")["overall"] == "PASS"
+
+    # Malformed TIME=NaN fails closed (never silently inherits previous timestamp).
+    out_nan = tmp_path / "nan_time.out"
+    out_nan.write_text(
+        " LOAD STEP=1 SUBSTEP=1 TIME=1\n"
+        " *GET Q FROM FSUM ITEM=ITEM HEAT VALUE= -8\n"
+        " LOAD STEP=1 SUBSTEP=1 TIME=NaN\n"
+        " *GET Q FROM FSUM ITEM=ITEM HEAT VALUE= -9\n"
+        " NUMBER OF ERROR MESSAGES ENCOUNTERED= 0\n"
+        " | RUN COMPLETED |\n",
+        encoding="utf-8",
+    )
+    ev_nan = extract_solver.extract_solver_evidence(out_nan, unit_system="SI-m")
+    assert ev_nan["diagnostics"]["parse_errors"] >= 1
+    assert ev_nan["diagnostics"]["run_completed"] is False
+    assert extract_solver.audit_evidence(ev_nan, expected_heat=9.0)["overall"] == "FAIL"
+
+    # P0-8 compatibility: repeated identical TIME=1 between FX=3 and FY=4 keeps ONE coherent reaction (mag=5).
+    out_grp = tmp_path / "same_time.out"
+    out_grp.write_text(
+        " LOAD STEP=1 SUBSTEP=1 TIME=1\n"
+        " *GET RFX FROM FSUM ITEM=ITEM FX VALUE= 3.0\n"
+        " TIME= 1.0\n"
+        " *GET RFY FROM FSUM ITEM=ITEM FY VALUE= 4.0\n"
+        " NUMBER OF ERROR MESSAGES ENCOUNTERED= 0\n"
+        " | RUN COMPLETED |\n",
+        encoding="utf-8",
+    )
+    ev_grp = extract_solver.extract_solver_evidence(out_grp, unit_system="SI-m")
+    assert len(ev_grp["results"]["reactions"]) == 1
+    assert ev_grp["results"]["reactions"][0]["magnitude"] == pytest.approx(5.0)
+    assert extract_solver.audit_evidence(ev_grp, expected_load=5.0)["overall"] == "PASS"
+
+
+def test_astra_p0_3_duplicate_ports_nan_records_and_interleaved_snapshots(tmp_path):
+    # 1. Duplicate port in same snapshot -> FAIL closed (never double-count -8.5 + -8.5 = -17).
+    dat_dup = tmp_path / "dup.dat"
+    log_dup = tmp_path / "dup.log"
+    dat_dup.write_text(
+        "                        S T E P       1\n"
+        "                                INCREMENT     1\n"
+        " total heat generation for set N_SINK and time  0.1000000E+01\n"
+        "       -8.500000E+00\n"
+        " total heat generation for set N_SINK and time  0.1000000E+01\n"
+        "       -8.500000E+00\n",
+        encoding="utf-8",
+    )
+    log_dup.write_text(" Job finished\n", encoding="utf-8")
+    ev_dup = extract_solver.extract_solver_evidence(dat_dup, unit_system="SI-m")
+    assert ev_dup["diagnostics"]["heat_time_mismatch"] is True
+    assert extract_solver.audit_evidence(ev_dup, expected_heat=17.0)["overall"] == "FAIL"
+    assert extract_solver.audit_evidence(ev_dup, expected_heat=17.0, heat_set="N_SINK")["overall"] == "FAIL"
+
+    # 2. NaN heat value followed by another header with time 2.0 -> never steals +2.0!
+    dat_nan = tmp_path / "nan.dat"
+    log_nan = tmp_path / "nan.log"
+    dat_nan.write_text(
+        "                        S T E P       1\n"
+        "                                INCREMENT     1\n"
+        " total heat generation for set N_BAD and time  0.1000000E+01\n"
+        "        NaN\n"
+        " total heat generation for set N_OK and time  0.2000000E+01\n"
+        "       -1.000000E+01\n",
+        encoding="utf-8",
+    )
+    log_nan.write_text(" Job finished\n", encoding="utf-8")
+    ev_nan = extract_solver.extract_solver_evidence(dat_nan, unit_system="SI-m")
+    assert ev_nan["diagnostics"]["parse_errors"] >= 1
+    assert ev_nan["diagnostics"]["run_completed"] is False
+    assert len(ev_nan["results"]["heat_flows"]) == 1
+    assert ev_nan["results"]["heat_flows"][0]["set"] == "N_OK"
+
+    # 3. Overflowing timestamps 1e999 / 2e999 fail closed (never collapse to inf and sum).
+    dat_inf = tmp_path / "inft.dat"
+    log_inf = tmp_path / "inft.log"
+    dat_inf.write_text(
+        " total heat generation for set N1 and time  1e999\n"
+        "       -5.0\n"
+        " total heat generation for set N2 and time  2e999\n"
+        "       -5.0\n",
+        encoding="utf-8",
+    )
+    log_inf.write_text(" Job finished\n", encoding="utf-8")
+    ev_inf = extract_solver.extract_solver_evidence(dat_inf, unit_system="SI-m")
+    assert ev_inf["diagnostics"]["parse_errors"] >= 2
+    assert ev_inf["results"]["heat_flows"] == []
+
+    # 4. Interleaved snapshots A -> B -> A: audit fails closed AND quantities matches authoritative final snapshot A.
+    dat_aba = tmp_path / "aba.dat"
+    log_aba = tmp_path / "aba.log"
+    dat_aba.write_text(
+        "                        S T E P       1\n"
+        "                                INCREMENT     1\n"
+        " total heat generation for set N1 and time  0.1000000E+01\n"
+        "       -4.000000E+00\n"
+        "                        S T E P       2\n"
+        "                                INCREMENT     1\n"
+        " total heat generation for set N1 and time  0.2000000E+01\n"
+        "       -1.500000E+01\n"
+        "                        S T E P       1\n"
+        "                                INCREMENT     1\n"
+        " total heat generation for set N2 and time  0.1000000E+01\n"
+        "       -6.000000E+00\n",
+        encoding="utf-8",
+    )
+    log_aba.write_text(" Job finished\n", encoding="utf-8")
+    ev_aba = extract_solver.extract_solver_evidence(dat_aba, unit_system="SI-m")
+    assert ev_aba["diagnostics"]["heat_time_mismatch"] is True
+    q_net = [q for q in ev_aba["quantities"] if q["quantity_id"] == "heat_flow_net"][0]
+    assert q_net["value"] == pytest.approx(-10.0)
+    assert extract_solver.audit_evidence(ev_aba, expected_heat=10.0)["overall"] == "FAIL"
+
+
+def test_astra_p0_4_qualify_quantity_blocks_all_adversarial_bypasses():
+    base = {
+        "schema": "femis.quantity.v1",
+        "quantity_id": "temp_max",
+        "physical_meaning": "Peak temperature",
+        "value": 65.0,
+        "unit": "K",
+        "location": "set:N_FLANGE",
+        "mode": "cryo_4K_70K",
+        "step": 1,
+        "increment": 1,
+        "time": 1.0,
+        "method": "ccx_node_print_nt",
+        "purpose": "absolute_accuracy",
+        "uncertainty": {"kind": "gci_bound", "half_width": 0.5, "unit": "K", "coverage_factor": 1.25},
+        "load_drift_rel": 0.0002,
+        "sensitivity_margin_note": None,
+        "source_ref": "a.dat:10",
+        "source_sha256": "a" * 64,
+        "cad_sha256": "b" * 64,
+        "mesh_sha256": "c" * 64,
+        "provenance": "computed_solver",
+        "status": "DIAGNOSTIC",
+    }
+    gates = dict(
+        solver_health_passed=True,
+        balance_passed=True,
+        load_drift_passed=True,
+        fixed_location_verified=True,
+        physical_basis_verified=True,
+        gci_passed=True,
+    )
+    assert extract_solver.qualify_quantity(base, **gates)["status"] == "QUALIFIED"
+
+    # Every adversarial mutation must stay DIAGNOSTIC.
+    bad_mutations = [
+        {"provenance": "agent_assumption "},
+        {"provenance": "unknown_source"},
+        {"unit": None},
+        {"unit": "kHz"},
+        {"cad_sha256": ""},
+        {"source_sha256": "short"},
+        {"value": float("nan")},
+        {"uncertainty": {"kind": "gci_bound", "half_width": -1.0, "unit": "K", "coverage_factor": 1.25}},
+        {"uncertainty": {"kind": "gci_bound", "half_width": 0.5, "unit": "degC", "coverage_factor": 1.25}},
+        {"location": ""},
+    ]
+    for mut in bad_mutations:
+        q = dict(base, **mut)
+        res = extract_solver.qualify_quantity(q, **gates)
+        assert res["status"] == "DIAGNOSTIC", f"Mutation unexpectedly qualified: {mut}"
+
+    # Unverified fixed location across grids keeps DIAGNOSTIC.
+    assert extract_solver.qualify_quantity(base, **{**gates, "fixed_location_verified": False})["status"] == "DIAGNOSTIC"
+
+    # Non-boolean truthy gate string must raise ValueError, never pass.
+    with pytest.raises(ValueError):
+        extract_solver.qualify_quantity(base, **{**gates, "gci_passed": "FAIL"})  # type: ignore[arg-type]
+
+
+def test_astra_p0_5_clearance_forging_and_duplicate_cli_flags(capsys):
+    import json
+
+    cad = "1" * 64
+    sol = "2" * 64
+    good = clearance_evidence.build_working_clearance_fem(
+        clearance_id="c1", cad_sha256=cad, solver_sha256=sol, mode="cryo",
+        dg_thermal_um=500, dg_mech_um=100, u_num_um=50, qualified=True,
+    )
+    clearance_evidence.validate_working_clearance_fem(good)
+
+    # 1. Deleting provenance from qualified record must fail validation.
+    no_prov = json.loads(json.dumps(good))
+    del no_prov["provenance"]
+    with pytest.raises(ValueError):
+        clearance_evidence.validate_working_clearance_fem(no_prov)
+
+    # 2. Forging statuses on unqualified or load-drift-contaminated DIAGNOSTIC record must fail validation.
+    for diag_rec in (
+        clearance_evidence.build_working_clearance_fem(
+            clearance_id="c1", cad_sha256=cad, solver_sha256=sol, mode="cryo",
+            dg_thermal_um=500, dg_mech_um=100, u_num_um=50, qualified=False,
+        ),
+        clearance_evidence.build_working_clearance_fem(
+            clearance_id="c1", cad_sha256=cad, solver_sha256=sol, mode="cryo",
+            dg_thermal_um=500, dg_mech_um=100, u_num_um=50, qualified=True, load_drift_contaminated=True,
+        ),
+    ):
+        forged = json.loads(json.dumps(diag_rec))
+        forged["status"] = "QUALIFIED"
+        forged["triad_envelope"]["status"] = "QUALIFIED"
+        with pytest.raises(ValueError):
+            clearance_evidence.validate_working_clearance_fem(forged)
+
+    # 3. Missing checked_items / bad tool_version / string modes_checked must fail validation.
+    bad_env = json.loads(json.dumps(good))
+    bad_env["triad_envelope"]["modes_checked"] = "cryo"
+    with pytest.raises(ValueError):
+        clearance_evidence.validate_working_clearance_fem(bad_env)
+
+    # 4. Duplicate --prov-mech CLI option fails closed with USAGE_ERROR + triad_envelope.
+    rc = clearance_evidence.main([
+        "--clearance-id", "c1", "--mode", "cryo",
+        "--cad-sha256", cad, "--solver-sha256", sol,
+        "--dg-thermal-um", "500", "--dg-mech-um", "100", "--u-num-um", "50",
+        "--prov-mech", "agent_assumption", "--prov-mech", "computed_solver",
+        "--qualified", "--json",
+    ])
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 2 and payload["status"] == "USAGE_ERROR"
+    assert payload["triad_envelope"]["status"] == "USAGE_ERROR"
+
+
+def test_astra_p0_6_load_drift_overrides_fingerprint_and_raw_drift():
+    # Contradictory shrinking overrides must fail closed with ValueError.
+    with pytest.raises(ValueError):
+        units_check.load_drift_vs_gci_check(0.0, 2.0, qoi_value=69.0, limit=70.0, gci_fine_abs=0.01)
+    with pytest.raises(ValueError):
+        units_check.load_drift_vs_gci_check(0.001, 1.0, qoi_value=100.0, limit=101.0, u_load_abs=0.0)
+
+    # Conservative larger override MUST change input_sha256.
+    r1 = units_check.load_drift_vs_gci_check(0.0, 1.0, qoi_value=60.0, limit=70.0)
+    r2 = units_check.load_drift_vs_gci_check(0.0, 1.0, qoi_value=60.0, limit=70.0, gci_fine_abs=2.0)
+    assert r1["triad_envelope"]["input_sha256"] != r2["triad_envelope"]["input_sha256"]
+
+    # Low load_sensitivity=0.1 cannot mask raw load_drift_rel == qoi_change_21_pct.
+    raw_mask = units_check.load_drift_vs_gci_check(
+        0.008, 1.0, qoi_change_21_pct=0.8, load_sensitivity=0.1
+    )
+    assert raw_mask["status"] == "FAIL" and raw_mask["drift_contaminated"] is True
+
+    # Overflowing drift and invalid unused overrides raise ValueError cleanly.
+    with pytest.raises(ValueError):
+        units_check.load_drift_vs_gci_check(1e308, 1.0)
+    with pytest.raises(ValueError):
+        units_check.load_drift_vs_gci_check(0.0, 1.0, gci_fine_abs=float("nan"))
+    with pytest.raises(ValueError):
+        units_check.load_drift_vs_gci_check(0.0, 1.0, u_load_abs=True)  # type: ignore[arg-type]
+
+
+def test_astra_p0_7_and_p1_canonical_units_min_freq_mode_index_and_scope_separation(tmp_path, capsys):
+    import json
+
+    # mm-kg-ms raw 0.1 cycles/ms == 100 Hz; raw 2.0 kN == 2000 N; raw 0.01 kW == 10 W.
+    dat = tmp_path / "ms_units.dat"
+    log = tmp_path / "ms_units.log"
+    dat.write_text(
+        "                        S T E P       1\n"
+        "                                INCREMENT     1\n"
+        " total force (fx,fy,fz) for set net and time  0.1000000E+01\n"
+        "        0.000000E+00  0.000000E+00  2.000000E+00\n"
+        " total heat generation for set N_P1 and time  0.1000000E+01\n"
+        "       -1.000000E-02\n"
+        "     E I G E N V A L U E   O U T P U T\n"
+        "      1   0.3947842E+00   0.6283185E+00   0.1000000E+00   0.0000000E+00\n",
+        encoding="utf-8",
+    )
+    log.write_text(" Job finished\n", encoding="utf-8")
+    ev = extract_solver.extract_solver_evidence(dat, unit_system="mm-kg-ms")
+    qmap = {q["quantity_id"]: q for q in ev["quantities"]}
+    assert len(qmap) == len(ev["quantities"])  # strict uniqueness
+    assert all(q["unit"] in units_check.CANONICAL_PHYSICAL_UNITS for q in ev["quantities"])
+    assert qmap["reaction_fz_net"]["value"] == pytest.approx(2000.0) and qmap["reaction_fz_net"]["unit"] == "N"
+    assert qmap["heat_flow_net"]["value"] == pytest.approx(-10.0) and qmap["heat_flow_net"]["unit"] == "W"
+    assert qmap["mode_1_hz"]["value"] == pytest.approx(100.0) and qmap["mode_1_hz"]["unit"] == "Hz"
+    # --min-freq-hz 50 must PASS for 0.1 kHz (= 100 Hz).
+    assert extract_solver.audit_evidence(ev, min_freq_hz=50.0)["overall"] == "PASS"
+
+    # Missing mode 1 (output starts at mode 2): labeled mode_2_hz, fails modal_min_freq.
+    dat_m2 = tmp_path / "mode2.dat"
+    log_m2 = tmp_path / "mode2.log"
+    dat_m2.write_text(
+        "     E I G E N V A L U E   O U T P U T\n"
+        "      2   0.1579137E+07   0.1256637E+04   0.2000000E+03   0.0000000E+00\n",
+        encoding="utf-8",
+    )
+    log_m2.write_text(" Job finished\n", encoding="utf-8")
+    ev_m2 = extract_solver.extract_solver_evidence(dat_m2, unit_system="SI-m")
+    qids_m2 = {q["quantity_id"] for q in ev_m2["quantities"]}
+    assert "mode_2_hz" in qids_m2 and "mode_1_hz" not in qids_m2
+    assert extract_solver.audit_evidence(ev_m2, min_freq_hz=50.0)["overall"] == "FAIL"
+
+    # Single-port heat_set & single-set load_set never spoof global heat_balance / load_parity in envelope.
+    aud_port = extract_solver.audit_evidence(ev, expected_heat=0.01, heat_set="N_P1", expected_load=2.0, load_set="net")
+    env_port = extract_solver.build_solver_triad_envelope(ev, aud_port)
+    assert "heat_port_parity" in env_port["checked_items"]
+    assert "heat_balance" in env_port["skipped_checks"]
+    assert "load_set_parity" in env_port["checked_items"]
+    assert "load_parity" in env_port["skipped_checks"]
+
+    # CLI argument guards: --t-source-max without --t-sink-min, --expected-heat 0, whitespace --mode -> USAGE_ERROR.
+    for bad_args in (
+        [str(dat), "--t-source-max", "70", "--json"],
+        [str(dat), "--expected-heat", "0", "--json"],
+        [str(dat), "--mode", "   ", "--json"],
+    ):
+        rc_b = extract_solver.main(bad_args)
+        pb = json.loads(capsys.readouterr().out)
+        assert rc_b == 2 and pb["status"] == "USAGE_ERROR"
+        assert pb["triad_envelope"]["status"] == "USAGE_ERROR"
+
+
+def test_astra_pass2_counterexamples_all_closed(tmp_path, capsys):
+    import json
+    from decimal import Decimal
+
+    # 1. Exact margin counterexample in load_drift_vs_gci_check:
+    #    override within 1e-9 tolerance must NEVER flip FAIL -> PASS.
+    r_base = units_check.load_drift_vs_gci_check(0, 1, qoi_value=100, limit=Decimal("100.9999999995"))
+    r_ovr = units_check.load_drift_vs_gci_check(
+        0, 1, qoi_value=100, limit=Decimal("100.9999999995"), gci_fine_abs=Decimal("0.999999999")
+    )
+    assert r_base["status"] == "FAIL"
+    assert r_ovr["status"] == "FAIL"
+
+    # 2. MAPDL HEAT VALUE= NaN / Inf triggers parse_errors (never silently falls back to -8 W PASS).
+    out_nan = tmp_path / "mapdl_nan.out"
+    out_nan.write_text(
+        " LOAD STEP=1 SUBSTEP=1 TIME=1\n"
+        " *GET Q FROM FSUM ITEM=ITEM HEAT VALUE= -8\n"
+        " LOAD STEP=1 SUBSTEP=1 TIME=2\n"
+        " *GET Q FROM FSUM ITEM=ITEM HEAT VALUE= NaN\n"
+        " NUMBER OF ERROR MESSAGES ENCOUNTERED= 0\n"
+        " | RUN COMPLETED |\n",
+        encoding="utf-8",
+    )
+    ev_mnan = extract_solver.extract_solver_evidence(out_nan, unit_system="SI-m")
+    assert ev_mnan["diagnostics"]["parse_errors"] >= 1
+    assert ev_mnan["diagnostics"]["run_completed"] is False
+    assert extract_solver.audit_evidence(ev_mnan, expected_heat=8.0)["overall"] == "FAIL"
+
+    # 3. CCX truncated exponent "-8E+" and precision-colliding / underflowing timestamps fail closed.
+    dat_tr = tmp_path / "trunc_exp.dat"
+    log_tr = tmp_path / "trunc_exp.log"
+    dat_tr.write_text(
+        " total heat generation for set N1 and time 1.0\n"
+        "   -8E+\n",
+        encoding="utf-8",
+    )
+    log_tr.write_text(" Job finished\n", encoding="utf-8")
+    ev_tr = extract_solver.extract_solver_evidence(dat_tr, unit_system="SI-m")
+    assert ev_tr["diagnostics"]["parse_errors"] >= 1 and ev_tr["results"]["heat_flows"] == []
+
+    dat_prec = tmp_path / "prec_time.dat"
+    log_prec = tmp_path / "prec_time.log"
+    dat_prec.write_text(
+        "                        S T E P       1\n"
+        "                                INCREMENT     1\n"
+        " total heat generation for set N1 and time 1.00000000000000001\n"
+        "   -8.0\n"
+        " total heat generation for set N2 and time 1\n"
+        "   -9.0\n",
+        encoding="utf-8",
+    )
+    log_prec.write_text(" Job finished\n", encoding="utf-8")
+    ev_prec = extract_solver.extract_solver_evidence(dat_prec, unit_system="SI-m")
+    assert len(ev_prec["results"]["heat_balance_by_step"]) == 2
+    assert ev_prec["diagnostics"]["heat_time_mismatch"] is True
+    assert extract_solver.audit_evidence(ev_prec, expected_heat=17.0)["overall"] == "FAIL"
+
+    dat_uf = tmp_path / "underflow.dat"
+    log_uf = tmp_path / "underflow.log"
+    dat_uf.write_text(
+        " total heat generation for set N1 and time 1e-999\n   -8.0\n"
+        " total heat generation for set N2 and time 2e-999\n   -9.0\n",
+        encoding="utf-8",
+    )
+    log_uf.write_text(" Job finished\n", encoding="utf-8")
+    ev_uf = extract_solver.extract_solver_evidence(dat_uf, unit_system="SI-m")
+    assert ev_uf["diagnostics"]["parse_errors"] >= 2 and ev_uf["results"]["heat_flows"] == []
+
+    # 4. MAPDL wall-clock "CP = 12.34 TIME= 10:11:12" does NOT break solver health; empty "TIME=" DOES.
+    out_clk = tmp_path / "clock.out"
+    out_clk.write_text(
+        " CP = 12.34 TIME= 10:11:12\n"
+        " LOAD STEP=1 SUBSTEP=1 TIME=1\n"
+        " *GET Q FROM FSUM ITEM=ITEM HEAT VALUE= -10\n"
+        " NUMBER OF ERROR MESSAGES ENCOUNTERED= 0\n"
+        " | RUN COMPLETED |\n",
+        encoding="utf-8",
+    )
+    ev_clk = extract_solver.extract_solver_evidence(out_clk, unit_system="SI-m")
+    assert ev_clk["diagnostics"]["parse_errors"] == 0
+    assert extract_solver.audit_evidence(ev_clk, expected_heat=10.0)["overall"] == "PASS"
+
+    out_empty_t = tmp_path / "empty_t.out"
+    out_empty_t.write_text(
+        " LOAD STEP=1 SUBSTEP=1 TIME=\n"
+        " *GET Q FROM FSUM ITEM=ITEM HEAT VALUE= -10\n"
+        " NUMBER OF ERROR MESSAGES ENCOUNTERED= 0\n"
+        " | RUN COMPLETED |\n",
+        encoding="utf-8",
+    )
+    ev_et = extract_solver.extract_solver_evidence(out_empty_t, unit_system="SI-m")
+    assert ev_et["diagnostics"]["parse_errors"] >= 1
+
+    # 5. MAPDL buckling SUBSTEP=2 only -> labeled buckling_factor_2, fails min_buckling_sf=5 (mode 1 missing).
+    out_bk = tmp_path / "buckle_s2.out"
+    out_bk.write_text(
+        " ANTYPE,BUCKLE\n"
+        " SET COMMAND GOT LOAD STEP= 1 SUBSTEP= 2\n"
+        " *GET BF FROM ACTI ITEM=SET FREQ VALUE= 6.0\n"
+        " NUMBER OF ERROR MESSAGES ENCOUNTERED= 0\n"
+        " | RUN COMPLETED |\n",
+        encoding="utf-8",
+    )
+    ev_bk = extract_solver.extract_solver_evidence(out_bk, unit_system="SI-m")
+    qids_bk = {q["quantity_id"] for q in ev_bk["quantities"]}
+    assert "buckling_factor_2" in qids_bk and "buckling_factor_1" not in qids_bk
+    assert extract_solver.audit_evidence(ev_bk, min_buckling_sf=5.0)["overall"] == "FAIL"
+
+    # 6. qualify_quantity blocks missing source_ref/mode, bad mesh_sha256, time=NaN, status="FAIL", wrong physical unit.
+    base_q = {
+        "schema": "femis.quantity.v1",
+        "quantity_id": "temp_max",
+        "physical_meaning": "Peak temperature",
+        "value": 65.0,
+        "unit": "K",
+        "location": "set:N_FLANGE",
+        "mode": "cryo_4K_70K",
+        "step": 1,
+        "increment": 1,
+        "time": 1.0,
+        "method": "ccx_node_print_nt",
+        "purpose": "absolute_accuracy",
+        "uncertainty": {"kind": "gci_bound", "half_width": 0.5, "unit": "K", "coverage_factor": 1.25},
+        "load_drift_rel": 0.0002,
+        "sensitivity_margin_note": None,
+        "source_ref": "a.dat:10",
+        "source_sha256": "a" * 64,
+        "cad_sha256": "b" * 64,
+        "mesh_sha256": "c" * 64,
+        "provenance": "computed_solver",
+        "status": "DIAGNOSTIC",
+    }
+    gates = dict(
+        solver_health_passed=True, balance_passed=True, load_drift_passed=True,
+        fixed_location_verified=True, physical_basis_verified=True, gci_passed=True,
+    )
+    for mut in (
+        {"source_ref": None},
+        {"mode": None},
+        {"mesh_sha256": "bad"},
+        {"time": float("nan")},
+        {"status": "FAIL"},
+        {"unit": "W", "uncertainty": {"kind": "gci_bound", "half_width": 0.5, "unit": "W", "coverage_factor": 1.25}},
+    ):
+        q_m = dict(base_q, **mut)
+        assert extract_solver.qualify_quantity(q_m, **gates)["status"] == "DIAGNOSTIC"
+
+    # 7. CLI argparse errors emit JSON USAGE_ERROR + triad_envelope + audit.overall + --out; -inf threshold rejected.
+    err_out = tmp_path / "err_out.json"
+    rc_arg = extract_solver.main([str(out_clk), "--solver", "bogus", "--out", str(err_out), "--json"])
+    p_arg = json.loads(capsys.readouterr().out)
+    assert rc_arg == 2 and p_arg["status"] == "USAGE_ERROR"
+    assert p_arg["audit"]["overall"] == "USAGE_ERROR"
+    assert p_arg["triad_envelope"]["status"] == "USAGE_ERROR"
+    assert err_out.is_file()
+
+    rc_inf = extract_solver.main([str(out_clk), "--min-buckling-sf=-inf", "--json"])
+    p_inf = json.loads(capsys.readouterr().out)
+    assert rc_inf == 2 and p_inf["status"] == "USAGE_ERROR"
+
+    # 8. Aggregate 1e308 heat overflow fails closed cleanly without JSON serialization crash.
+    dat_ovf = tmp_path / "ovf_heat.dat"
+    log_ovf = tmp_path / "ovf_heat.log"
+    dat_ovf.write_text(
+        "                        S T E P       1\n"
+        "                                INCREMENT     1\n"
+        " total heat generation for set N1 and time 1.0\n   1e308\n"
+        " total heat generation for set N2 and time 1.0\n   1e308\n",
+        encoding="utf-8",
+    )
+    log_ovf.write_text(" Job finished\n", encoding="utf-8")
+    rc_ovf = extract_solver.main([str(dat_ovf), "--expected-heat", "10", "--json"])
+    p_ovf = json.loads(capsys.readouterr().out)
+    assert rc_ovf == 2 and p_ovf["status"] == "FAIL"
+
+    # 9. Clearance validator rejects missing revision key & whitespace-padded skipped_checks; CLI invalid choice emits JSON envelope.
+    cad, sol = "1" * 64, "2" * 64
+    cl = clearance_evidence.build_working_clearance_fem(
+        clearance_id="c1", cad_sha256=cad, solver_sha256=sol, mode="cryo",
+        dg_thermal_um=100, dg_mech_um=50, u_num_um=20, qualified=True,
+    )
+    no_rev = json.loads(json.dumps(cl))
+    del no_rev["triad_envelope"]["revision"]
+    with pytest.raises(ValueError):
+        clearance_evidence.validate_working_clearance_fem(no_rev)
+
+    ws_skip = json.loads(json.dumps(cl))
+    ws_skip["triad_envelope"]["skipped_checks"] = [" vv_qualification_declared "]
+    with pytest.raises(ValueError):
+        clearance_evidence.validate_working_clearance_fem(ws_skip)
+
+    rc_cl_arg = clearance_evidence.main([
+        "--clearance-id", "c1", "--mode", "cryo", "--cad-sha256", cad, "--solver-sha256", sol,
+        "--dg-thermal-um", "10", "--dg-mech-um", "5", "--u-num-um", "2",
+        "--uncertainty-kind", "bogus", "--json",
+    ])
+    p_cl_arg = json.loads(capsys.readouterr().out)
+    assert rc_cl_arg == 2 and p_cl_arg["status"] == "USAGE_ERROR"
+    assert p_cl_arg["triad_envelope"]["status"] == "USAGE_ERROR"
 
 
 if __name__ == "__main__":

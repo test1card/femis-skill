@@ -37,6 +37,7 @@ jobs:
           python scripts/yplus.py
           python scripts/units_check.py
           python scripts/extract_solver.py
+          python scripts/clearance_evidence.py
           python scripts/rainflow.py
           python scripts/mac.py
           python scripts/hourglass_check.py

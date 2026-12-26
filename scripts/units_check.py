@@ -17,7 +17,9 @@ This tool:
       applicable (no unmodeled cooling sinks or prescribed boundary heat fluxes),
   (7) checks applied load resultant parity against an independent target (and across
       grids in a GCI series — catches missing pressure patches even when F + R = 0),
-  (8) checks CAD-to-mesh geometry/mass parity (catches stale FEM reused after CAD edits).
+  (8) checks CAD-to-mesh geometry/mass parity (catches stale FEM reused after CAD edits),
+  (9) checks grid-to-grid load drift against GCI discretization uncertainty and allowable
+      margin (catches load drift mimicking fake convergence), and builds `triad_envelope.v1`.
 
 In MAPDL/PyMAPDL `/UNITS` is METADATA ONLY -- it does not convert anything; you stay
 responsible for a coherent set. See SKILL.md "Consistent units".
@@ -26,6 +28,8 @@ Vendor-neutral; no project data. Run `python units_check.py` for a self-test.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import numbers
 import re
@@ -33,6 +37,61 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from fractions import Fraction
+from typing import Any
+
+TOOL_NAME = "femis"
+TOOL_VERSION = "1.3.0"
+TRIAD_ENVELOPE_SCHEMA = "triad_envelope.v1"
+
+CANONICAL_CHECK_TYPES = (
+    "solver_evidence",
+    "gci_convergence",
+    "units_parity",
+    "working_clearance_fem",
+)
+
+CANONICAL_PROVENANCE = (
+    "measured_cad",
+    "extracted_drawing",
+    "catalog_datasheet",
+    "computed_solver",
+    "confirmed_engineer",
+    "agent_assumption",
+)
+
+CANONICAL_UNIT_SYSTEMS = ("SI-m", "mm-t-s", "mm-kg-ms")
+
+CANONICAL_ENVELOPE_STATUSES = (
+    "PASS",
+    "FAIL",
+    "WARN",
+    "INCONCLUSIVE",
+    "DIAGNOSTIC",
+    "QUALIFIED",
+    "USAGE_ERROR",
+)
+
+CANONICAL_PHYSICAL_UNITS = (
+    "m",
+    "mm",
+    "um",
+    "N",
+    "mN",
+    "Pa",
+    "kPa",
+    "MPa",
+    "W",
+    "mW",
+    "K",
+    "degC",
+    "Hz",
+    "mHz",
+    "kg",
+    "g",
+    "dimensionless",
+)
+
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 @dataclass(frozen=True)
@@ -474,6 +533,384 @@ def model_parity_check(
     )
 
 
+def validate_sha256(value: str | None, name: str, *, allow_none: bool = False) -> str | None:
+    """Validate and normalize a 64-character lowercase hexadecimal SHA-256 digest."""
+    if value is None:
+        if allow_none:
+            return None
+        raise ValueError(f"{name} must be a 64-character hexadecimal SHA-256 string")
+    if not isinstance(value, str):
+        raise ValueError(f"{name} must be a string")
+    norm = value.strip().lower()
+    if not _SHA256_RE.fullmatch(norm):
+        raise ValueError(f"{name} must be a 64-character hexadecimal SHA-256 string")
+    return norm
+
+
+def _dedup_str_list(items: Sequence[str], name: str) -> list[str]:
+    if isinstance(items, (str, bytes)):
+        raise ValueError(f"{name} must be a sequence of strings, not a single string")
+    out: list[str] = []
+    seen: set[str] = set()
+    for i, item in enumerate(items):
+        if not isinstance(item, str):
+            raise ValueError(f"{name}[{i}] must be a string")
+        tok = item.strip()
+        if not tok:
+            raise ValueError(f"{name}[{i}] must be non-empty")
+        if tok not in seen:
+            seen.add(tok)
+            out.append(tok)
+    return out
+
+
+def canonical_input_sha256(payload: object) -> str:
+    """Compute a deterministic SHA-256 digest over a JSON-serializable input payload."""
+    blob = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()
+
+
+def build_triad_envelope(
+    *,
+    check_type: str,
+    status: str,
+    input_sha256: str,
+    checked_items: Sequence[str],
+    skipped_checks: Sequence[str] = (),
+    open_limitations: Sequence[str] = (),
+    cad_sha256: str | None = None,
+    revision: str | None = None,
+    modes_checked: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Build a contract-validated `triad_envelope.v1` object for FEMis tool reports."""
+    if check_type not in CANONICAL_CHECK_TYPES:
+        raise ValueError(
+            f"invalid check_type {check_type!r}; expected one of {CANONICAL_CHECK_TYPES}"
+        )
+    if status not in CANONICAL_ENVELOPE_STATUSES:
+        raise ValueError(
+            f"invalid envelope status {status!r}; expected one of {CANONICAL_ENVELOPE_STATUSES}"
+        )
+    in_hex = validate_sha256(input_sha256, "input_sha256", allow_none=False)
+    cad_hex = validate_sha256(cad_sha256, "cad_sha256", allow_none=True)
+    if revision is not None:
+        if not isinstance(revision, str):
+            raise ValueError("revision must be a string or None")
+        rev: str | None = revision.strip() or None
+    else:
+        rev = None
+    return {
+        "schema": TRIAD_ENVELOPE_SCHEMA,
+        "tool": TOOL_NAME,
+        "tool_version": TOOL_VERSION,
+        "check_type": check_type,
+        "revision": rev,
+        "cad_sha256": cad_hex,
+        "input_sha256": in_hex,
+        "modes_checked": _dedup_str_list(modes_checked, "modes_checked"),
+        "checked_items": _dedup_str_list(checked_items, "checked_items"),
+        "skipped_checks": _dedup_str_list(skipped_checks, "skipped_checks"),
+        "open_limitations": _dedup_str_list(open_limitations, "open_limitations"),
+        "status": status,
+    }
+
+
+def load_drift_vs_gci_check(
+    load_drift_rel: numbers.Real | Decimal,
+    gci_fine_pct: numbers.Real | Decimal,
+    *,
+    qoi_change_21_pct: numbers.Real | Decimal | None = None,
+    load_sensitivity: numbers.Real | Decimal = 1,
+    contamination_ratio: numbers.Real | Decimal = Decimal("0.2"),
+    qoi_value: numbers.Real | Decimal | None = None,
+    limit: numbers.Real | Decimal | None = None,
+    op: str = "<=",
+    gci_fine_abs: numbers.Real | Decimal | None = None,
+    u_load_abs: numbers.Real | Decimal | None = None,
+    u_other_abs: numbers.Real | Decimal = 0,
+    mode: str | None = None,
+    revision: str | None = None,
+    cad_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Compare grid-to-grid applied-load drift against GCI / grid change and allowable margin.
+
+    Catches boundary-condition / load-patch drift that mimics ideal mesh convergence
+    and checks whether `qoi_value +/- (u_gci + u_load + u_other)` violates an acceptance
+    limit. Uses exact `Fraction` arithmetic for all threshold and margin comparisons.
+    Never promotes a calculation to `QUALIFIED` on its own; any failure explicitly sets
+    `status="FAIL"`, `claim_status="DIAGNOSTIC"`, and `blocks_qualification=True`.
+    """
+    drift_q = _exact_fraction(load_drift_rel, "load_drift_rel")
+    gci_pct_q = _exact_fraction(gci_fine_pct, "gci_fine_pct")
+    sens_q = _exact_fraction(load_sensitivity, "load_sensitivity")
+    contam_q = _exact_fraction(contamination_ratio, "contamination_ratio")
+    other_q = _exact_fraction(u_other_abs, "u_other_abs")
+
+    if drift_q < 0:
+        raise ValueError("load_drift_rel must be non-negative")
+    if gci_pct_q <= 0:
+        raise ValueError("gci_fine_pct must be positive")
+    if sens_q <= 0:
+        raise ValueError("load_sensitivity must be positive")
+    if contam_q <= 0 or contam_q > 1:
+        raise ValueError("contamination_ratio must be in (0, 1]")
+    if other_q < 0:
+        raise ValueError("u_other_abs must be non-negative")
+
+    qoi_chg_q: Fraction | None = None
+    if qoi_change_21_pct is not None:
+        qoi_chg_q = _exact_fraction(qoi_change_21_pct, "qoi_change_21_pct")
+        if qoi_chg_q <= 0:
+            raise ValueError("qoi_change_21_pct must be positive")
+
+    # Validate optional absolute uncertainty overrides eagerly before any branching.
+    gci_abs_override_q: Fraction | None = None
+    if gci_fine_abs is not None:
+        gci_abs_override_q = _exact_fraction(gci_fine_abs, "gci_fine_abs")
+        if gci_abs_override_q <= 0:
+            raise ValueError("gci_fine_abs must be positive")
+    u_load_override_q: Fraction | None = None
+    if u_load_abs is not None:
+        u_load_override_q = _exact_fraction(u_load_abs, "u_load_abs")
+        if u_load_override_q < 0:
+            raise ValueError("u_load_abs must be non-negative")
+
+    if (qoi_value is None) != (limit is None):
+        raise ValueError("provide both qoi_value and limit to check allowable margin, or neither")
+    if op not in ("<=", ">="):
+        raise ValueError(f"op must be '<=' or '>='; got {op!r}")
+    if mode is not None:
+        if not isinstance(mode, str) or not mode.strip():
+            raise ValueError("mode must be a non-empty string or None")
+        mode = mode.strip()
+    if revision is not None:
+        if not isinstance(revision, str) or not revision.strip():
+            raise ValueError("revision must be a non-empty string or None")
+        revision = revision.strip()
+
+    raw_load_drift_pct_q = drift_q * Fraction(100)
+    qoi_load_drift_pct_q = raw_load_drift_pct_q * sens_q
+    # Guard both sensitivity-adjusted drift AND raw load drift (load_sensitivity < 1 cannot mask raw drift).
+    eff_load_drift_pct_q = max(raw_load_drift_pct_q, qoi_load_drift_pct_q)
+    drift_to_gci_q = eff_load_drift_pct_q / gci_pct_q
+    drift_to_chg_q = (eff_load_drift_pct_q / qoi_chg_q) if qoi_chg_q is not None else None
+
+    try:
+        drift_f = float(drift_q)
+        sens_f = float(sens_q)
+        raw_drift_pct_f = float(raw_load_drift_pct_q)
+        qoi_drift_pct_f = float(qoi_load_drift_pct_q)
+        eff_drift_pct_f = float(eff_load_drift_pct_q)
+        gci_pct_f = float(gci_pct_q)
+        qoi_chg_f = float(qoi_chg_q) if qoi_chg_q is not None else None
+        r_gci_f = float(drift_to_gci_q)
+        r_chg_f = float(drift_to_chg_q) if drift_to_chg_q is not None else None
+        contam_f = float(contam_q)
+        other_f = float(other_q)
+    except OverflowError as exc:
+        raise ValueError("load_drift_vs_gci_check ratio overflowed float64") from exc
+    if not all(
+        math.isfinite(x)
+        for x in (
+            drift_f, sens_f, raw_drift_pct_f, qoi_drift_pct_f, eff_drift_pct_f,
+            gci_pct_f, r_gci_f, contam_f, other_f,
+        )
+    ):
+        raise ValueError("load_drift_vs_gci_check value overflowed float64")
+    if (qoi_chg_f is not None and not math.isfinite(qoi_chg_f)) or (
+        r_chg_f is not None and not math.isfinite(r_chg_f)
+    ):
+        raise ValueError("load_drift_vs_gci_check value overflowed float64")
+
+    reasons: list[str] = []
+    drift_contam_gci = eff_load_drift_pct_q >= contam_q * gci_pct_q
+    drift_contam_chg = (
+        qoi_chg_q is not None and eff_load_drift_pct_q >= contam_q * qoi_chg_q
+    )
+    if drift_contam_gci:
+        reasons.append(
+            f"effective load drift ({eff_drift_pct_f:.4g}%; raw {raw_drift_pct_f:.4g}%, "
+            f"sensitivity-scaled {qoi_drift_pct_f:.4g}%) is >= "
+            f"{contam_f * 100:.3g}% of GCI_fine ({gci_pct_f:.4g}%) -- "
+            "possible fake convergence or unbudgeted load error"
+        )
+    if drift_contam_chg and qoi_chg_f is not None:
+        reasons.append(
+            f"effective load drift ({eff_drift_pct_f:.4g}%; raw {raw_drift_pct_f:.4g}%, "
+            f"sensitivity-scaled {qoi_drift_pct_f:.4g}%) is >= "
+            f"{contam_f * 100:.3g}% of fine-pair QoI change ({qoi_chg_f:.4g}%) -- "
+            "grid convergence signal is contaminated by load drift"
+        )
+    drift_contaminated = drift_contam_gci or drift_contam_chg
+
+    margin_checked = False
+    margin_passed: bool | None = None
+    val_q_fp: Fraction | None = None
+    lim_q_fp: Fraction | None = None
+    val_f: float | None = None
+    lim_f: float | None = None
+    u_gci_f: float | None = None
+    u_load_f: float | None = None
+    u_total_f: float | None = None
+    worst_f: float | None = None
+    margin_f: float | None = None
+
+    if qoi_value is not None and limit is not None:
+        margin_checked = True
+        val_q = _exact_fraction(qoi_value, "qoi_value")
+        lim_q = _exact_fraction(limit, "limit")
+        val_q_fp = val_q
+        lim_q_fp = lim_q
+
+        implied_gci_q = abs(val_q) * gci_pct_q / Fraction(100)
+        if gci_abs_override_q is not None:
+            # Fail closed if an absolute override attempts to shrink below implied relative GCI,
+            # and conservatively take max(implied, override) even inside rounding tolerance.
+            if val_q != 0 and gci_abs_override_q < implied_gci_q * Fraction(999999999, 1000000000):
+                raise ValueError(
+                    "gci_fine_abs cannot be smaller than |qoi_value| * gci_fine_pct / 100 "
+                    "(contradictory uncertainty override)"
+                )
+            u_gci_q = max(implied_gci_q, gci_abs_override_q) if val_q != 0 else gci_abs_override_q
+        else:
+            if val_q == 0:
+                raise ValueError("gci_fine_abs is required when qoi_value == 0")
+            u_gci_q = implied_gci_q
+
+        implied_load_q = abs(val_q) * drift_q * sens_q
+        if u_load_override_q is not None:
+            if val_q != 0 and u_load_override_q < implied_load_q * Fraction(999999999, 1000000000):
+                raise ValueError(
+                    "u_load_abs cannot be smaller than |qoi_value| * load_drift_rel * load_sensitivity "
+                    "(contradictory uncertainty override)"
+                )
+            u_load_q = max(implied_load_q, u_load_override_q) if val_q != 0 else u_load_override_q
+        else:
+            if val_q == 0 and drift_q > 0:
+                raise ValueError("u_load_abs is required when qoi_value == 0 and load_drift_rel > 0")
+            u_load_q = implied_load_q
+
+        u_total_q = u_gci_q + u_load_q + other_q
+        if op == "<=":
+            worst_q = val_q + u_total_q
+            margin_q = lim_q - worst_q
+            margin_passed = worst_q <= lim_q
+        else:
+            worst_q = val_q - u_total_q
+            margin_q = worst_q - lim_q
+            margin_passed = worst_q >= lim_q
+
+        try:
+            val_f = float(val_q)
+            lim_f = float(lim_q)
+            u_gci_f = float(u_gci_q)
+            u_load_f = float(u_load_q)
+            u_total_f = float(u_total_q)
+            worst_f = float(worst_q)
+            margin_f = float(margin_q)
+        except OverflowError as exc:
+            raise ValueError("load_drift_vs_gci_check margin overflowed float64") from exc
+        if not all(math.isfinite(x) for x in (val_f, lim_f, u_gci_f, u_load_f, u_total_f, worst_f, margin_f)):
+            raise ValueError("load_drift_vs_gci_check margin overflowed float64")
+
+        if not margin_passed:
+            reasons.append(
+                f"worst-case bound {worst_f:g} (value {val_f:g} +/- u_total {u_total_f:g}) "
+                f"violates acceptance criterion {op} {lim_f:g} (margin {margin_f:g})"
+            )
+
+    passed = (not drift_contaminated) and (margin_passed is not False)
+    status = "PASS" if passed else "FAIL"
+    checked_items = ["load_drift_vs_gci"]
+    skipped_checks: list[str] = []
+    if qoi_chg_q is not None:
+        checked_items.append("load_drift_vs_grid_delta")
+    else:
+        skipped_checks.append("load_drift_vs_grid_delta")
+    if margin_checked:
+        checked_items.append("allowable_margin_with_uncertainty")
+    else:
+        skipped_checks.append("allowable_margin_with_uncertainty")
+
+    open_limitations: list[str] = list(reasons)
+    if cad_sha256 is None:
+        open_limitations.append("cad_sha256 not bound")
+    if mode is None:
+        open_limitations.append("operating mode not declared")
+    if passed:
+        open_limitations.append(
+            "single deterministic gate; QUALIFIED requires all 5 FEMis checks"
+        )
+
+    input_fingerprint = canonical_input_sha256({
+        "load_drift_rel": str(drift_q),
+        "gci_fine_pct": str(gci_pct_q),
+        "qoi_change_21_pct": str(qoi_chg_q) if qoi_chg_q is not None else None,
+        "load_sensitivity": str(sens_q),
+        "contamination_ratio": str(contam_q),
+        "qoi_value": str(val_q_fp) if val_q_fp is not None else None,
+        "limit": str(lim_q_fp) if lim_q_fp is not None else None,
+        "op": op if margin_checked else None,
+        "gci_fine_abs": str(gci_abs_override_q) if gci_abs_override_q is not None else None,
+        "u_load_abs": str(u_load_override_q) if u_load_override_q is not None else None,
+        "u_other_abs": str(other_q),
+    })
+
+    envelope = build_triad_envelope(
+        check_type="units_parity",
+        status=status,
+        input_sha256=input_fingerprint,
+        checked_items=checked_items,
+        skipped_checks=skipped_checks,
+        open_limitations=open_limitations,
+        cad_sha256=cad_sha256,
+        revision=revision,
+        modes_checked=[mode] if mode else (),
+    )
+
+    if passed:
+        summary = (
+            f"PASS: load-induced QoI drift {qoi_drift_pct_f:.4g}% is well below "
+            f"GCI_fine {gci_pct_f:.4g}% (ratio {r_gci_f:.3f} < {contam_f:g})"
+            + (
+                f" and worst-case {worst_f:g} satisfies {op} {lim_f:g} (margin {margin_f:g})."
+                if margin_checked
+                else "."
+            )
+        )
+    else:
+        summary = f"FAIL (DIAGNOSTIC): {'; '.join(reasons)}."
+
+    return {
+        "status": status,
+        "claim_status": "DIAGNOSTIC",
+        "blocks_qualification": not passed,
+        "load_drift_rel": drift_f,
+        "load_sensitivity": sens_f,
+        "qoi_load_drift_pct": qoi_drift_pct_f,
+        "gci_fine_pct": gci_pct_f,
+        "qoi_change_21_pct": qoi_chg_f,
+        "drift_to_gci_ratio": r_gci_f,
+        "drift_to_grid_change_ratio": r_chg_f,
+        "contamination_ratio_limit": contam_f,
+        "drift_contaminated": drift_contaminated,
+        "margin_checked": margin_checked,
+        "margin_passed": margin_passed,
+        "qoi_value": val_f,
+        "limit": lim_f,
+        "op": op if margin_checked else None,
+        "u_gci_abs": u_gci_f,
+        "u_load_abs": u_load_f,
+        "u_other_abs": other_f if margin_checked else None,
+        "u_total_abs": u_total_f,
+        "worst_case_value": worst_f,
+        "margin_abs": margin_f,
+        "reasons": reasons,
+        "summary": summary,
+        "triad_envelope": envelope,
+    }
+
+
 def _selftest() -> None:
     print("Coherent unit systems (steel):")
     print(f"{'system':>10} {'len':>4} {'force':>5} {'stress':>6} {'mass':>8} "
@@ -523,6 +960,11 @@ def _selftest() -> None:
     assert load_parity_check(4860.0, 3711.0).startswith("FAIL")
     assert model_parity_check(6.395, 6.403).startswith("OK")
     assert model_parity_check(6.395, 5.984).startswith("FAIL")
+    ld_ok = load_drift_vs_gci_check(0.0005, 1.0, qoi_change_21_pct=0.8, qoi_value=65.0, limit=70.0)
+    assert ld_ok["status"] == "PASS" and ld_ok["blocks_qualification"] is False
+    ld_bad = load_drift_vs_gci_check(0.008, 1.0, qoi_change_21_pct=0.8)
+    assert ld_bad["status"] == "FAIL" and ld_bad["claim_status"] == "DIAGNOSTIC"
+    assert ld_bad["blocks_qualification"] is True
     print("\nOK: self-test passed.")
 
 
