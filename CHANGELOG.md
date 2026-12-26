@@ -1,8 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## [1.4.0] - 2026-12-26
 
-Hardening pass from multi-solver (`CalculiX` + `Ansys MAPDL` / `Mechanical MCP`) structural, buckling, modal, and coupled thermal-radiation verification runs (accumulated toward `1.4.0`, keeping `SKILL.md` lean at `213` lines):
+Triad 1.0 release & multi-solver (`CalculiX` + `Ansys MAPDL` / `Mechanical MCP`) hardening pass (keeping `SKILL.md` lean at `213` lines, pure Python `stdlib`, zero external/Lean dependencies):
 
 - **Playbook & pre-solve alignment (`SKILL.md`, `references/meshing-convergence.md`, `references/thermal-and-coupling.md`, `references/buckling-stability.md`, `references/mechanical-connections.md`, `references/dynamics-nvh-acoustics.md`):**
   - Tightened `SKILL.md` (trimmed wide-ΔT thermal prose from 15 to 6 lines, generalized examples across hot/cryo/structural domains, removed non-CAE `schematic/BOM` creep) while adding hard gates against reusing stale meshes across CAD revisions, mixing CAD revisions inside a GCI series, omitting load patches up to seal lines, assuming symmetric activation of discrete sources, or overriding `gci.py REJECT` at the solver noise floor.

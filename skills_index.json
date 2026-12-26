@@ -1,7 +1,7 @@
 {
   "_about": "Top-level machine-readable manifest of the femis skill — the entry point for agents/humans to discover the router, references, runnable scripts, and the eval set without reading every file. CI (the hygiene job) asserts the script file-set here and the reference count match the tree.",
   "name": "femis",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "skill": "SKILL.md",
   "summary": "Practical CAE playbook, solver field notes, and tested Python calculators for engineers working with AI coding agents across many solvers. Guides material/BC alignment, visual checkpoints, and verification checks; your CLI/API/MCP runs the solver and the engineer owns physical and release decisions.",
   "governance": {

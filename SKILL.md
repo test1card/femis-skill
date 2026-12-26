@@ -8,7 +8,7 @@ description: >-
   Simcenter, CalculiX, Elmer, and Thermal Desktop.
 license: Apache-2.0
 metadata:
-  version: "1.3.0"
+  version: "1.4.0"
 ---
 
 # FEM / CAE — practical playbook (structural · thermal · CFD · multiphysics)

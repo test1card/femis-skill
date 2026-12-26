@@ -2,7 +2,7 @@
   "name": "femis",
   "icon": "./assets/brand/femis-mark-512.png",
   "description": "Practical CAE playbook, solver field notes, and tested Python calculators for engineers and AI coding agents: part/material & BC alignment, defeaturing, visual checkpoints, GCI mesh convergence, and V&V across Ansys, Simcenter, Abaqus, Nastran, LS-DYNA, COMSOL, OpenFOAM, CalculiX, Elmer, and Thermal Desktop.",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "author": {
     "name": "The femis Authors"
   },

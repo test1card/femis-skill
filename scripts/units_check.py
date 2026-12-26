@@ -40,7 +40,7 @@ from fractions import Fraction
 from typing import Any
 
 TOOL_NAME = "femis"
-TOOL_VERSION = "1.3.0"
+TOOL_VERSION = "1.4.0"
 TRIAD_ENVELOPE_SCHEMA = "triad_envelope.v1"
 
 CANONICAL_CHECK_TYPES = (
