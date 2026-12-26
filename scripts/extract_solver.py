@@ -137,11 +137,37 @@ def _try_parse_finite_float(tok: str) -> float | None:
     return v if math.isfinite(v) else None
 
 
+def _exact_decimal_key(dec: Decimal) -> str:
+    """Return a canonical lossless string key for a finite Decimal without context-precision rounding.
+
+    Unlike `Decimal.normalize()`, this never truncates beyond 28 digits, so `1 + 1e-28`
+    and `1` remain distinct forever while equivalent spellings (`1`, `1.0`, `0.1E+01`)
+    map to the exact same canonical key (`1e0`).
+    """
+    if dec == 0:
+        return "0"
+    sign, digits, exp = dec.as_tuple()
+    assert isinstance(exp, int)
+    d_list = list(digits)
+    while len(d_list) > 1 and d_list[-1] == 0:
+        d_list.pop()
+        exp += 1
+    while len(d_list) > 1 and d_list[0] == 0:
+        d_list.pop(0)
+    prefix = "-" if sign else ""
+    d_str = "".join(str(d) for d in d_list)
+    adj = exp + len(d_str) - 1
+    if len(d_str) == 1:
+        return f"{prefix}{d_str}e{adj}"
+    return f"{prefix}{d_str[0]}.{d_str[1:]}e{adj}"
+
+
 def _try_parse_exact_time(tok: str) -> tuple[float, str] | None:
     """Parse a timestamp strictly into `(float_val, exact_decimal_key)`.
 
     Rejects non-finite, malformed, overflowing, AND underflowing-to-zero nonzero tokens
-    so `1.00000000000000001` vs `1` or `1e-999` vs `2e-999` never collide silently.
+    so `1 + 1e-28` vs `1`, `1.00000000000000001` vs `1`, or `1e-999` vs `2e-999`
+    never collide silently.
     """
     s = tok.strip()
     if not _FULL_FLOAT_RE.fullmatch(s):
@@ -158,10 +184,7 @@ def _try_parse_exact_time(tok: str) -> tuple[float, str] | None:
         return None
     if dec != 0 and fv == 0.0:
         return None  # underflow to float64 zero would collapse distinct timestamps
-    if dec == 0:
-        return 0.0, "0"
-    dec_norm = dec.normalize()
-    return (0.0 if fv == 0.0 else fv), format(dec_norm, "f") if abs(dec_norm.adjusted()) < 18 else str(dec_norm)
+    return (0.0 if fv == 0.0 else fv), _exact_decimal_key(dec)
 
 
 def _record_time_key(rec: dict[str, Any]) -> str | None:
@@ -170,7 +193,7 @@ def _record_time_key(rec: dict[str, Any]) -> str | None:
     tm = _norm_time(rec.get("time"))
     if tm is None:
         return None
-    return "0" if tm == 0.0 else str(Decimal(str(tm)).normalize())
+    return _exact_decimal_key(Decimal(str(tm)))
 
 
 def _analyze_heat_flows_by_step(
@@ -1697,20 +1720,70 @@ def qualify_quantity(
     if not isinstance(unit, str) or unit not in units_check.CANONICAL_PHYSICAL_UNITS:
         blockers.append(f"non-canonical or undeclared unit {unit!r}")
     else:
-        qid_s = str(out.get("quantity_id") or "")
-        dim_rules = (
-            (("temp_min", "temp_max"), ("K", "degC")),
-            (("reaction_",), ("N", "mN")),
-            (("heat_flow_",), ("W", "mW")),
-            (("total_mass",), ("kg", "g")),
-            (("buckling_factor_",), ("dimensionless",)),
-        )
-        for prefixes, allowed_u in dim_rules:
-            if any(qid_s == p or qid_s.startswith(p) for p in prefixes):
-                if unit not in allowed_u:
-                    blockers.append(f"unit {unit!r} incompatible with quantity_id {qid_s!r} (expected {allowed_u})")
-        if qid_s.startswith("mode_") and qid_s.endswith("_hz") and unit not in ("Hz", "mHz"):
-            blockers.append(f"unit {unit!r} incompatible with modal frequency {qid_s!r} (expected ('Hz', 'mHz'))")
+        qid_raw = str(out.get("quantity_id") or "")
+        qid_norm = qid_raw.strip().lower()
+        tokens = [t for t in re.split(r"[^a-z0-9]+", qid_norm) if t]
+        tok_set = set(tokens)
+
+        matched_dims: list[tuple[str, tuple[str, ...]]] = []
+        if tok_set & {"temp", "temperature"}:
+            matched_dims.append(("temperature", ("K", "degC")))
+        if tok_set & {"reaction", "force"}:
+            matched_dims.append(("force", ("N", "mN")))
+        if "heat" in tok_set:
+            matched_dims.append(("heat_flow", ("W", "mW")))
+        if "mass" in tok_set:
+            matched_dims.append(("mass", ("kg", "g")))
+        if (tok_set & {"freq", "frequency", "hz", "mhz"}) or re.fullmatch(r"mode_\d+(?:_m?hz)?", qid_norm):
+            matched_dims.append(("frequency", ("Hz", "mHz")))
+        if "buckling" in tok_set:
+            matched_dims.append(("buckling_factor", ("dimensionless",)))
+        if tok_set & {"disp", "displacement", "clearance", "gap", "deflection"}:
+            matched_dims.append(("length", ("m", "mm", "um")))
+        if tok_set & {"stress", "mises", "pressure"}:
+            matched_dims.append(("stress", ("Pa", "kPa", "MPa")))
+
+        if len(matched_dims) == 0:
+            blockers.append(
+                f"unrecognized physical dimension for quantity_id {qid_raw!r}; cannot qualify without known dimension"
+            )
+        elif len(matched_dims) > 1:
+            blockers.append(
+                f"ambiguous physical dimension {[d[0] for d in matched_dims]} for quantity_id {qid_raw!r}"
+            )
+        else:
+            dim_name, allowed_u = matched_dims[0]
+            if unit not in allowed_u:
+                blockers.append(
+                    f"unit {unit!r} incompatible with {dim_name} quantity_id {qid_raw!r} (expected {allowed_u})"
+                )
+
+        # Also enforce explicit unit suffix consistency if present (e.g. _K, _Hz, _N, _W, _kg).
+        suffix_dim_map: dict[str, tuple[str, ...]] = {
+            "k": ("K",),
+            "mk": ("K",),
+            "degc": ("degC",),
+            "n": ("N", "mN"),
+            "mn": ("N", "mN"),
+            "w": ("W", "mW"),
+            "mw": ("W", "mW"),
+            "hz": ("Hz", "mHz"),
+            "mhz": ("Hz", "mHz"),
+            "kg": ("kg", "g"),
+            "g": ("kg", "g"),
+            "pa": ("Pa", "kPa", "MPa"),
+            "kpa": ("Pa", "kPa", "MPa"),
+            "mpa": ("Pa", "kPa", "MPa"),
+            "m": ("m", "mm", "um"),
+            "mm": ("m", "mm", "um"),
+            "um": ("m", "mm", "um"),
+        }
+        if len(tokens) >= 2 and tokens[-1] in suffix_dim_map:
+            exp_u = suffix_dim_map[tokens[-1]]
+            if unit not in exp_u:
+                blockers.append(
+                    f"unit {unit!r} conflicts with explicit unit suffix '_{tokens[-1]}' in quantity_id {qid_raw!r}"
+                )
 
     try:
         units_check.validate_sha256(out.get("source_sha256"), "source_sha256", allow_none=False)

@@ -136,6 +136,15 @@ def build_working_clearance_fem(
         raise ValueError("qualified must be a bool")
     if not isinstance(load_drift_contaminated, bool):
         raise ValueError("load_drift_contaminated must be a bool")
+    if isinstance(extra_limitations, (str, bytes)):
+        raise ValueError("extra_limitations must be a sequence of strings, not a single string")
+    extra_notes: list[str] = []
+    for i, note in enumerate(extra_limitations):
+        if not isinstance(note, str):
+            raise ValueError(f"extra_limitations[{i}] must be a string")
+        cleaned = note.strip()
+        if cleaned:
+            extra_notes.append(cleaned)
 
     blockers: list[str] = []
     agent_keys = [k for k in PROVENANCE_KEYS if prov[k] == "agent_assumption"]
@@ -148,6 +157,11 @@ def build_working_clearance_fem(
     gci_zero_blocker = uncertainty_kind == "gci_bound" and unum == 0
     if gci_zero_blocker:
         blockers.append("gci_bound requires u_num_um > 0 (conservative integer ceiling in um)")
+    missing_revision = revision is None or (isinstance(revision, str) and not revision.strip())
+    if missing_revision:
+        blockers.append("revision not declared")
+    # Triad 1.0 Addendum 1.0.1 (X1): ANY non-empty open_limitations / extra_limitations blocks QUALIFIED.
+    blockers.extend(extra_notes)
 
     if qualified and not blockers:
         status = "QUALIFIED"
@@ -172,7 +186,7 @@ def build_working_clearance_fem(
         checked_items.append("gci_positive_bound")
     else:
         skipped_checks.append("gci_positive_bound")
-    if qualified:
+    if qualified and status == "QUALIFIED":
         checked_items.append("vv_qualification_declared")
     else:
         skipped_checks.append("vv_qualification_declared")
@@ -180,13 +194,6 @@ def build_working_clearance_fem(
     limitations: list[str] = list(blockers)
     if not qualified:
         limitations.append("V&V qualification not declared; status kept DIAGNOSTIC")
-    if revision is None or (isinstance(revision, str) and not revision.strip()):
-        limitations.append("revision not declared")
-    if uncertainty_kind == "statistical_ci":
-        limitations.append("statistical_ci is a statistical confidence interval, not a deterministic bound")
-    for note in extra_limitations:
-        if isinstance(note, str) and note.strip():
-            limitations.append(note.strip())
 
     envelope = units_check.build_triad_envelope(
         check_type="working_clearance_fem",
@@ -260,8 +267,9 @@ def validate_working_clearance_fem(record: Mapping[str, Any]) -> None:
         raise ValueError(f"invalid triad_envelope.schema: {env.get('schema')!r}")
     if env.get("tool") != units_check.TOOL_NAME:
         raise ValueError(f"invalid triad_envelope.tool: {env.get('tool')!r}")
-    if env.get("tool_version") != units_check.TOOL_VERSION:
-        raise ValueError(f"invalid triad_envelope.tool_version: {env.get('tool_version')!r}")
+    tv = env.get("tool_version")
+    if not isinstance(tv, str) or not tv.strip() or tv != units_check.TOOL_VERSION:
+        raise ValueError(f"invalid triad_envelope.tool_version: {tv!r}")
     if env.get("check_type") != "working_clearance_fem":
         raise ValueError(f"invalid triad_envelope.check_type: {env.get('check_type')!r}")
     if "revision" not in env:
@@ -288,6 +296,8 @@ def validate_working_clearance_fem(record: Mapping[str, Any]) -> None:
             raise ValueError("QUALIFIED record cannot contain agent_assumption provenance")
         if ukind == "gci_bound" and unum == 0:
             raise ValueError("QUALIFIED gci_bound record cannot have u_num_um == 0")
+        if rev is None:
+            raise ValueError("QUALIFIED record requires a non-empty triad_envelope.revision")
         checked_set = set(checked_items)
         skipped_set = {s.strip() for s in skipped_checks}
         missing_checks = [c for c in REQUIRED_QUALIFIED_CHECKS if c not in checked_set]
@@ -296,8 +306,10 @@ def validate_working_clearance_fem(record: Mapping[str, Any]) -> None:
         skipped_req = [c for c in REQUIRED_QUALIFIED_CHECKS if c in skipped_set]
         if skipped_req:
             raise ValueError(f"QUALIFIED record cannot skip required checks: {skipped_req}")
-        if any("blocks QUALIFIED" in note for note in open_limitations):
-            raise ValueError("QUALIFIED record cannot carry open qualification blockers")
+        if open_limitations:
+            raise ValueError(
+                f"QUALIFIED record cannot carry any open_limitations (Addendum 1.0.1 X1): {open_limitations}"
+            )
 
 
 def _resolve_hash(explicit_hex: str | None, file_path: str | None, label: str) -> str:

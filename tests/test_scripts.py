@@ -2150,7 +2150,7 @@ def test_astra_p0_5_clearance_forging_and_duplicate_cli_flags(capsys):
     sol = "2" * 64
     good = clearance_evidence.build_working_clearance_fem(
         clearance_id="c1", cad_sha256=cad, solver_sha256=sol, mode="cryo",
-        dg_thermal_um=500, dg_mech_um=100, u_num_um=50, qualified=True,
+        dg_thermal_um=500, dg_mech_um=100, u_num_um=50, revision="Rev B", qualified=True,
     )
     clearance_evidence.validate_working_clearance_fem(good)
 
@@ -2472,7 +2472,7 @@ def test_astra_pass2_counterexamples_all_closed(tmp_path, capsys):
     cad, sol = "1" * 64, "2" * 64
     cl = clearance_evidence.build_working_clearance_fem(
         clearance_id="c1", cad_sha256=cad, solver_sha256=sol, mode="cryo",
-        dg_thermal_um=100, dg_mech_um=50, u_num_um=20, qualified=True,
+        dg_thermal_um=100, dg_mech_um=50, u_num_um=20, revision="Rev B", qualified=True,
     )
     no_rev = json.loads(json.dumps(cl))
     del no_rev["triad_envelope"]["revision"]
@@ -2492,6 +2492,151 @@ def test_astra_pass2_counterexamples_all_closed(tmp_path, capsys):
     p_cl_arg = json.loads(capsys.readouterr().out)
     assert rc_cl_arg == 2 and p_cl_arg["status"] == "USAGE_ERROR"
     assert p_cl_arg["triad_envelope"]["status"] == "USAGE_ERROR"
+
+
+def test_astra_final_signoff_f1_f2_x1_closed(tmp_path):
+    import json
+
+    # F1: 1 + 1e-28 (29 significant digits) and 1 must NEVER merge via Decimal.normalize().
+    dat_f1 = tmp_path / "f1_decimal29.dat"
+    log_f1 = tmp_path / "f1_decimal29.log"
+    dat_f1.write_text(
+        "                        S T E P       1\n"
+        "                                INCREMENT     1\n"
+        " total heat generation for set A and time 1.0000000000000000000000000001\n"
+        "       -8.0\n"
+        " total heat generation for set B and time 1\n"
+        "       -9.0\n",
+        encoding="utf-8",
+    )
+    log_f1.write_text(" Job finished\n", encoding="utf-8")
+    ev_f1 = extract_solver.extract_solver_evidence(dat_f1, unit_system="SI-m")
+    assert len(ev_f1["results"]["heat_balance_by_step"]) == 2
+    assert ev_f1["diagnostics"]["heat_time_mismatch"] is True
+    assert extract_solver.audit_evidence(ev_f1, expected_heat=17.0)["overall"] == "FAIL"
+
+    # Equivalent spellings (1, 1.0, 0.1E+01) MUST still group together cleanly.
+    dat_eq = tmp_path / "f1_equiv.dat"
+    log_eq = tmp_path / "f1_equiv.log"
+    dat_eq.write_text(
+        "                        S T E P       1\n"
+        "                                INCREMENT     1\n"
+        " total heat generation for set A and time 0.1000000E+01\n"
+        "       -8.0\n"
+        " total heat generation for set B and time 1.0\n"
+        "       -9.0\n",
+        encoding="utf-8",
+    )
+    log_eq.write_text(" Job finished\n", encoding="utf-8")
+    ev_eq = extract_solver.extract_solver_evidence(dat_eq, unit_system="SI-m")
+    assert len(ev_eq["results"]["heat_balance_by_step"]) == 1
+    assert ev_eq["diagnostics"]["heat_time_mismatch"] is False
+    assert extract_solver.audit_evidence(ev_eq, expected_heat=17.0)["overall"] == "PASS"
+
+    # F2: max_temp_K, TEMP_MAX, temp_max_K, mode_1_Hz with unit="N" and unknown dimensions stay DIAGNOSTIC.
+    base_q = {
+        "schema": "femis.quantity.v1",
+        "quantity_id": "temp_max",
+        "physical_meaning": "Peak temperature",
+        "value": 65.0,
+        "unit": "K",
+        "location": "set:N_FLANGE",
+        "mode": "cryo_4K_70K",
+        "step": 1,
+        "increment": 1,
+        "time": 1.0,
+        "method": "ccx_node_print_nt",
+        "purpose": "absolute_accuracy",
+        "uncertainty": {"kind": "gci_bound", "half_width": 0.5, "unit": "K", "coverage_factor": 1.25},
+        "load_drift_rel": 0.0002,
+        "sensitivity_margin_note": None,
+        "source_ref": "a.dat:10",
+        "source_sha256": "a" * 64,
+        "cad_sha256": "b" * 64,
+        "mesh_sha256": "c" * 64,
+        "provenance": "computed_solver",
+        "status": "DIAGNOSTIC",
+    }
+    gates = dict(
+        solver_health_passed=True, balance_passed=True, load_drift_passed=True,
+        fixed_location_verified=True, physical_basis_verified=True, gci_passed=True,
+    )
+    for bad_name in ("temp_max", "temp_max_K", "max_temp_K", "TEMP_MAX", "mode_1_Hz", "mystery_qoi"):
+        q_bad = dict(
+            base_q,
+            quantity_id=bad_name,
+            unit="N",
+            uncertainty=dict(base_q["uncertainty"], unit="N"),
+        )
+        res_bad = extract_solver.qualify_quantity(q_bad, **gates)
+        assert res_bad["status"] == "DIAGNOSTIC", f"Expected DIAGNOSTIC for {bad_name} in N"
+
+    # Normalized valid counterparts with matching physical units DO qualify.
+    for ok_name, ok_unit in (("max_temp_K", "K"), ("TEMP_MAX", "degC"), ("mode_1_Hz", "Hz")):
+        q_ok = dict(
+            base_q,
+            quantity_id=ok_name,
+            unit=ok_unit,
+            uncertainty=dict(base_q["uncertainty"], unit=ok_unit),
+        )
+        assert extract_solver.qualify_quantity(q_ok, **gates)["status"] == "QUALIFIED"
+
+    # X1 (Addendum 1.0.1): ANY non-empty extra_limitations / open_limitations or missing revision blocks QUALIFIED.
+    cad, sol = "1" * 64, "2" * 64
+    blk = clearance_evidence.build_working_clearance_fem(
+        clearance_id="shield_s1_to_vessel_radial",
+        cad_sha256=cad,
+        solver_sha256=sol,
+        mode="cryo_4K_70K",
+        dg_thermal_um=650,
+        dg_mech_um=150,
+        u_num_um=100,
+        revision="Rev 1",
+        qualified=True,
+        extra_limitations=["load_drift_vs_gci contamination blocks QUALIFIED"],
+    )
+    assert blk["status"] == "DIAGNOSTIC"
+    assert blk["triad_envelope"]["status"] == "DIAGNOSTIC"
+    assert "vv_qualification_declared" in blk["triad_envelope"]["skipped_checks"]
+    clearance_evidence.validate_working_clearance_fem(blk)
+
+    # Even a generic non-empty limitation blocks QUALIFIED in both builder and validator.
+    blk_any = clearance_evidence.build_working_clearance_fem(
+        clearance_id="shield_s1_to_vessel_radial",
+        cad_sha256=cad,
+        solver_sha256=sol,
+        mode="cryo_4K_70K",
+        dg_thermal_um=650,
+        dg_mech_um=150,
+        u_num_um=100,
+        revision="Rev 1",
+        qualified=True,
+        extra_limitations=["unverified contact conductance"],
+    )
+    assert blk_any["status"] == "DIAGNOSTIC"
+    forged_lim = json.loads(json.dumps(blk_any))
+    forged_lim["status"] = "QUALIFIED"
+    forged_lim["triad_envelope"]["status"] = "QUALIFIED"
+    forged_lim["triad_envelope"]["checked_items"].append("vv_qualification_declared")
+    forged_lim["triad_envelope"]["skipped_checks"] = []
+    with pytest.raises(ValueError):
+        clearance_evidence.validate_working_clearance_fem(forged_lim)
+
+    # Missing revision blocks QUALIFIED in both builder and validator; null tool_version fails validator.
+    no_rev = clearance_evidence.build_working_clearance_fem(
+        clearance_id="c1", cad_sha256=cad, solver_sha256=sol, mode="cryo",
+        dg_thermal_um=100, dg_mech_um=50, u_num_um=10, qualified=True,
+    )
+    assert no_rev["status"] == "DIAGNOSTIC"
+    good_q = clearance_evidence.build_working_clearance_fem(
+        clearance_id="c1", cad_sha256=cad, solver_sha256=sol, mode="cryo",
+        dg_thermal_um=100, dg_mech_um=50, u_num_um=10, revision="Rev 1", qualified=True,
+    )
+    assert good_q["status"] == "QUALIFIED" and good_q["triad_envelope"]["open_limitations"] == []
+    bad_tv = json.loads(json.dumps(good_q))
+    bad_tv["triad_envelope"]["tool_version"] = None
+    with pytest.raises(ValueError):
+        clearance_evidence.validate_working_clearance_fem(bad_tv)
 
 
 if __name__ == "__main__":
