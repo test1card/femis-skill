@@ -498,6 +498,12 @@ def gci(h1, f1, h2, f2, h3, f3, Fs=1.25, formal_order=None, h4=None, f4=None, ab
         and gci_fine_abs > 0.0
     )
     res = {
+        "h1": float(dh1),
+        "f1": float(df1),
+        "h2": float(dh2),
+        "f2": float(df2),
+        "h3": float(dh3),
+        "f3": float(df3),
         "regime": regime,
         "convergence_ratio_R": R,
         "r_crit": r_crit,

@@ -3066,10 +3066,11 @@ def test_clearance_evidence_from_solver_ccx_mapdl_ceilings_and_gci(tmp_path, cap
     )
     tm_log.write_text(" Job finished\n", encoding="utf-8")
 
-    # Generate real PASS GCI report (in meters, gci_fine_abs ~ 0.000125 m = 125 um -> ceil)
+    # Generate real PASS GCI report bound to mode/revision/CAD and matching fine closure 0.000600 m
     rc_gci = gci.main([
         "1.0", "0.000600", "2.0", "0.000620", "4.0", "0.000700",
-        "--formal-order", "2.0", "--abs-tol", "0.0002", "--cad-sha256", cad, "--json",
+        "--formal-order", "2.0", "--abs-tol", "0.0002",
+        "--mode", "cryo_4K_70K", "--revision", "Rev B", "--cad-sha256", cad, "--json",
     ])
     gci_json_txt = capsys.readouterr().out
     assert rc_gci == 0
@@ -3409,15 +3410,17 @@ def test_astra_triad11_signoff_f1_to_f6_and_x1_x2_closed(tmp_path, capsys):
     assert "multi_solver_unattested_secondary_input" in rec_sb["triad_envelope"]["open_limitations"]
 
     # --- F5 & F6: strict GCI report validation & lossless Decimal ceiling ---
+    # Choose f1=0.000500 (matching good_dat directional closure 400 - (-100) = 500 um = 0.0005 m),
+    # f2=0.0005072, f3=0.000536 -> exact p=2.0, gci_fine_abs = 1.25 * 7.2e-6 / 3 = 3.0e-6 m.
     rc_g = gci.main([
-        "1.0", "0.000600", "2.0", "0.000620", "4.0", "0.000700",
+        "1.0", "0.000500", "2.0", "0.0005072", "4.0", "0.000536",
         "--formal-order", "2.0", "--abs-tol", "0.0002",
         "--mode", "cryo", "--revision", "Rev B", "--cad-sha256", cad, "--json",
     ])
     assert rc_g == 0
     gci_base = json.loads(capsys.readouterr().out)
 
-    # F6: 0.000003000000000000000000001 m -> exact ceiling 4 um (NOT 3 um!)
+    # F6: 0.000003000000000000000000001 m -> exact ceiling 4 um (NOT 3 um!), passes Q2 recomputation!
     gci_dec_p = tmp_path / "f6_decimal.json"
     gci_dec_txt = json.dumps(gci_base).replace(
         str(gci_base["gci_fine_abs"]), "0.000003000000000000000000001"
@@ -3508,6 +3511,182 @@ def test_astra_triad11_signoff_f1_to_f6_and_x1_x2_closed(tmp_path, capsys):
                 u_num_um=5, revision="Rev B", qualified=True,
             )
             assert rec_m["status"] == "DIAGNOSTIC" and rec_m["analysis_kind"] == "unknown"
+
+
+def test_astra_triad11_round2_q1_q2_q11_q12_closed(tmp_path, capsys):
+    import json
+
+    cad = "e" * 64
+    base_inp = (
+        "*STEP\n*STATIC\n*TEMPERATURE\nNALL, 70.0\n"
+        "*NODE PRINT, NSET=SHIELD_OUTER\nU\n*END STEP\n"
+    )
+    base_dat = (
+        "                        S T E P       1\n"
+        "                                INCREMENT     1\n"
+        " displacements (vx,vy,vz) for set SHIELD_OUTER and time  0.1000000E+01\n"
+        "      1  3.000000E-04  4.000000E-04  0.000000E+00\n"
+        " displacements (vx,vy,vz) for set VESSEL_INNER and time  0.1000000E+01\n"
+        "     10 -1.843912E-04  0.000000E+00  0.000000E+00\n"
+    )
+    dp = tmp_path / "r2_tm.dat"
+    dp.write_text(base_dat, encoding="utf-8")
+    (tmp_path / "r2_tm.inp").write_text(base_inp, encoding="utf-8")
+    (tmp_path / "r2_tm.log").write_text(" Job finished\n", encoding="utf-8")
+
+    # --- Q1: directional source_nsets MUST carry strict canonical direction (+x/-x/... or unit nx,ny,nz) ---
+    # 1a. Missing or malformed direction when method=='directional' MUST fail validation!
+    for bad_sn in (
+        {"nset_a": "SHIELD_OUTER", "nset_b": "VESSEL_INNER", "method": "directional"},
+        {"nset_a": "SHIELD_OUTER", "nset_b": "VESSEL_INNER", "method": "directional", "direction": "x"},
+        {"nset_a": "SHIELD_OUTER", "nset_b": "VESSEL_INNER", "method": "directional", "direction": "3,4,0"},
+        {"nset_a": "SHIELD_OUTER", "nset_b": "VESSEL_INNER", "method": "directional", "direction": "0,0,0"},
+        {"nset_a": "SHIELD_OUTER", "nset_b": "VESSEL_INNER", "method": "directional", "direction": "1, 0, 0"},
+        {"nset_a": "SHIELD_OUTER", "nset_b": "VESSEL_INNER", "method": "directional", "direction": "abc"},
+    ):
+        with pytest.raises(ValueError):
+            clearance_evidence._validate_source_nsets(bad_sn)
+
+    # 1b. Non-unit --normal '3,4,0' emits unit-normalized '0.6,0.8,0' and passes strict validator!
+    rec_norm = clearance_evidence.extract_clearance_from_solver(
+        clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+        nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=dp,
+        cad_sha256=cad, unit_system="SI-m", closure_mode="directional", normal="3,4,0",
+        u_num_um=3, revision="Rev B", qualified=True,
+    )
+    assert rec_norm["status"] == "QUALIFIED"
+    assert rec_norm["source_nsets"] == {
+        "nset_a": "SHIELD_OUTER",
+        "nset_b": "VESSEL_INNER",
+        "method": "directional",
+        "direction": "0.6,0.8,0",
+    }
+    clearance_evidence.validate_working_clearance_fem(rec_norm)
+
+    # --- Q2: GCI QoI binding (B1 otherQoI) + independent gci_fine_abs recomputation (B1 edited, skipped) ---
+    # Honest matching GCI for directional +x closure = 3e-4 - (-1.843912e-4) = 0.0004843912 m
+    rc_ok = gci.main([
+        "1.0", "0.0004843912", "2.0", "0.0004789755", "4.0", "0.0004552967",
+        "--formal-order", "2.0", "--mode", "cryo", "--revision", "Rev B",
+        "--cad-sha256", cad, "--canonical-status", "--json",
+    ])
+    assert rc_ok == 0
+    gci_honest = json.loads(capsys.readouterr().out)
+    assert abs(gci_honest["f1"] - 0.0004843912) < 1e-12
+    gp_ok = tmp_path / "r2_gci_ok.json"
+    gp_ok.write_text(json.dumps(gci_honest), encoding="utf-8")
+
+    rec_ok = clearance_evidence.extract_clearance_from_solver(
+        clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+        nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=dp,
+        cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+        gci_report_path=gp_ok, revision="Rev B", qualified=True,
+    )
+    assert rec_ok["status"] == "QUALIFIED" and rec_ok["dg_thermal_um"] == 485 and rec_ok["u_num_um"] == 3
+
+    # 2a. B1 otherQoI: genuine PASS GCI on 10x smaller QoI -> DIAGNOSTIC!
+    rc_other = gci.main([
+        "1.0", "0.00004843912", "2.0", "0.00004789755", "4.0", "0.00004552967",
+        "--formal-order", "2.0", "--mode", "cryo", "--revision", "Rev B",
+        "--cad-sha256", cad, "--canonical-status", "--json",
+    ])
+    assert rc_other == 0
+    gp_other = tmp_path / "r2_gci_other_qoi.json"
+    gp_other.write_text(capsys.readouterr().out, encoding="utf-8")
+    rec_other = clearance_evidence.extract_clearance_from_solver(
+        clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+        nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=dp,
+        cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+        gci_report_path=gp_other, revision="Rev B", qualified=True,
+    )
+    assert rec_other["status"] == "DIAGNOSTIC"
+
+    # 2b. B1 reversedSets / negX against honest GCI: closure=0 mismatches f1=0.0004843912 -> DIAGNOSTIC!
+    for label, extra in (
+        ("reversedSets", {"nset_a": "VESSEL_INNER", "nset_b": "SHIELD_OUTER", "axis": "x"}),
+        ("negX", {"nset_a": "SHIELD_OUTER", "nset_b": "VESSEL_INNER", "axis": "-x"}),
+    ):
+        rec_flip = clearance_evidence.extract_clearance_from_solver(
+            clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+            solver_path=dp, cad_sha256=cad, unit_system="SI-m", closure_mode="directional",
+            gci_report_path=gp_ok, revision="Rev B", qualified=True, **extra,
+        )
+        assert rec_flip["status"] == "DIAGNOSTIC", f"Q1/Q2 {label} must not qualify"
+
+    # 2c. B1 edited (shrunk gci_fine_abs=1e-7) & skipped (non-canonical skipped_checks) -> DIAGNOSTIC & never shrinks u_num_um!
+    g_edited = json.loads(json.dumps(gci_honest))
+    g_edited["gci_fine_abs"] = 1e-7
+    gp_edited = tmp_path / "r2_gci_edited.json"
+    gp_edited.write_text(json.dumps(g_edited), encoding="utf-8")
+    rec_edited = clearance_evidence.extract_clearance_from_solver(
+        clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+        nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=dp,
+        cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+        gci_report_path=gp_edited, revision="Rev B", qualified=True,
+    )
+    assert rec_edited["status"] == "DIAGNOSTIC" and rec_edited["u_num_um"] == 3
+
+    g_skip = json.loads(json.dumps(gci_honest))
+    g_skip["triad_envelope"]["skipped_checks"] = ["solver_qualification"]
+    gp_skip = tmp_path / "r2_gci_skipped.json"
+    gp_skip.write_text(json.dumps(g_skip), encoding="utf-8")
+    rec_skip = clearance_evidence.extract_clearance_from_solver(
+        clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+        nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=dp,
+        cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+        gci_report_path=gp_skip, revision="Rev B", qualified=True,
+    )
+    assert rec_skip["status"] == "DIAGNOSTIC"
+
+    # --- Q11: B7 GCI triad_envelope structural attacks (emptyModes/noMode/noRev/noCAD/otherChecks/invalidChecks/noChecks) ---
+    for tag, mut in (
+        ("emptyModes", lambda e: e.__setitem__("modes_checked", [])),
+        ("noMode", lambda e: e.pop("modes_checked")),
+        ("nullMode", lambda e: e.__setitem__("modes_checked", [None])),
+        ("noRev", lambda e: e.pop("revision")),
+        ("nullRev", lambda e: e.__setitem__("revision", None)),
+        ("noCAD", lambda e: e.pop("cad_sha256")),
+        ("nullCAD", lambda e: e.__setitem__("cad_sha256", None)),
+        ("otherChecks", lambda e: e.__setitem__("checked_items", ["dummy"])),
+        ("invalidChecks", lambda e: e.__setitem__("checked_items", [None])),
+        ("noChecks", lambda e: e.__setitem__("checked_items", [])),
+    ):
+        g_bad = json.loads(json.dumps(gci_honest))
+        mut(g_bad["triad_envelope"])
+        gp_bad = tmp_path / f"r2_q11_{tag}.json"
+        gp_bad.write_text(json.dumps(g_bad), encoding="utf-8")
+        rec_q11 = clearance_evidence.extract_clearance_from_solver(
+            clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+            nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=dp,
+            cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+            gci_report_path=gp_bad, revision="Rev B", qualified=True,
+        )
+        assert rec_q11["status"] == "DIAGNOSTIC", f"Q11 {tag} must be DIAGNOSTIC, got {rec_q11}"
+
+    # --- Q12: MAPDL ANTYPE,BUCKLE + PRNSOL,U (without buckling factors) -> 'unknown' & DIAGNOSTIC ---
+    for tag, hdr in (
+        ("antype_buckle_u", "ANTYPE,BUCKLE"),
+        ("antype_1_u", "ANTYPE,1"),
+        ("banner_buckle_u", "BUCKLING ANALYSIS"),
+    ):
+        mp = tmp_path / f"r2_q12_{tag}.out"
+        mp.write_text(
+            f"{hdr}\n"
+            " LOAD STEP=1 SUBSTEP=1 TIME=1.0\n"
+            " CMSEL,S,SHIELD_OUTER\n PRINT U NODAL SOLUTION\n NODE UX UY UZ\n 1 3e-6 0 0\n MAXIMUM ABSOLUTE VALUES\n"
+            " CMSEL,S,VESSEL_INNER\n PRNSOL,U\n NODE UX UY UZ\n 2 -1e-6 0 0\n MAXIMUM ABSOLUTE VALUES\n"
+            "RUN COMPLETED\n",
+            encoding="utf-8",
+        )
+        ev_q12 = extract_solver.extract_solver_evidence(mp, solver="mapdl")
+        assert ev_q12["analysis_kind"] == "unknown", f"Q12 {tag}: expected unknown, got {ev_q12['analysis_kind']}"
+        rec_q12 = clearance_evidence.extract_clearance_from_solver(
+            clearance_id="c1", mode="mech", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+            nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=mp,
+            cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+            u_num_um=5, revision="Rev B", qualified=True,
+        )
+        assert rec_q12["status"] == "DIAGNOSTIC" and rec_q12["analysis_kind"] == "unknown"
 
 
 if __name__ == "__main__":

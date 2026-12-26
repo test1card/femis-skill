@@ -23,7 +23,7 @@ import re
 import sys
 import tempfile
 from collections.abc import Mapping, Sequence
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -233,9 +233,107 @@ def _canonicalize_unit_system(val: object, name: str, *, strict_canonical: bool 
     return canon
 
 
+_GCI_CANONICAL_CHECKS = frozenset({
+    "refinement_ratio_r_ge_1_3",
+    "monotone_convergence_ratio",
+    "observed_order_p",
+    "abs_tol_band",
+    "relative_gci_band",
+    "formal_order_corroboration",
+    "four_grid_corroboration",
+})
+_GCI_BASE_REQUIRED_CHECKS = frozenset({
+    "refinement_ratio_r_ge_1_3",
+    "monotone_convergence_ratio",
+    "observed_order_p",
+})
+_CANONICAL_AXIS_DIRECTIONS = frozenset({"+x", "-x", "+y", "-y", "+z", "-z"})
+
+
+def _decimal_to_clean_str(d: Decimal) -> str:
+    if d == 0:
+        return "0"
+    s = format(d.quantize(Decimal("0.000000000001")), "f")
+    if "." in s:
+        s = s.rstrip("0").rstrip(".")
+    return "0" if s in ("-0", "") else s
+
+
+def _validate_direction(raw: object) -> str:
+    """Validate canonical directional closure orientation ('+x'|'-x'|...|'-z' or unit 'nx,ny,nz')."""
+    if not isinstance(raw, str) or not raw.strip() or raw != raw.strip():
+        raise ValueError(f"source_nsets.direction must be a non-empty trimmed string, got {raw!r}")
+    if raw in _CANONICAL_AXIS_DIRECTIONS:
+        return raw
+    if any(ch.isspace() for ch in raw):
+        raise ValueError(f"source_nsets.direction must not contain whitespace: {raw!r}")
+    parts = raw.split(",")
+    if len(parts) != 3:
+        raise ValueError(
+            f"source_nsets.direction must be one of {sorted(_CANONICAL_AXIS_DIRECTIONS)} "
+            f"or a normalized unit vector 'nx,ny,nz', got {raw!r}"
+        )
+    comps: list[Decimal] = []
+    for tok in parts:
+        if not extract_solver._FULL_FLOAT_RE.fullmatch(tok):
+            raise ValueError(f"source_nsets.direction contains invalid component {tok!r} in {raw!r}")
+        try:
+            d = Decimal(tok.replace("D", "E").replace("d", "e"))
+        except InvalidOperation as exc:
+            raise ValueError(f"source_nsets.direction contains invalid decimal {tok!r}") from exc
+        if not d.is_finite():
+            raise ValueError(f"source_nsets.direction must be finite: {raw!r}")
+        comps.append(d)
+    with localcontext() as ctx:
+        ctx.prec = 50
+        norm_sq = comps[0] * comps[0] + comps[1] * comps[1] + comps[2] * comps[2]
+        if norm_sq <= 0:
+            raise ValueError(f"source_nsets.direction vector must be non-zero: {raw!r}")
+        norm = norm_sq.sqrt()
+        if abs(norm - Decimal(1)) > Decimal("1e-6"):
+            raise ValueError(
+                f"source_nsets.direction vector must be unit-normalized (|n|={norm}, got {raw!r})"
+            )
+    return raw
+
+
+def _canonical_direction_token(
+    axis: str | None,
+    normal: tuple[Fraction, Fraction, Fraction] | None,
+) -> str:
+    if normal is not None and axis is not None:
+        raise ValueError("specify either axis or normal for directional closure_mode, not both")
+    if axis is not None:
+        ax = axis.strip().lower()
+        ax_map = {
+            "x": "+x", "+x": "+x", "-x": "-x",
+            "y": "+y", "+y": "+y", "-y": "-y",
+            "z": "+z", "+z": "+z", "-z": "-z",
+        }
+        if ax not in ax_map:
+            raise ValueError(f"axis must be x, y, or z (optional +/-); got {axis!r}")
+        return ax_map[ax]
+    if normal is not None:
+        nx, ny, nz = normal
+        norm_sq = nx * nx + ny * ny + nz * nz
+        if norm_sq <= 0:
+            raise ValueError("normal vector must be non-zero")
+        with localcontext() as ctx:
+            ctx.prec = 50
+            dnx = Decimal(nx.numerator) / Decimal(nx.denominator)
+            dny = Decimal(ny.numerator) / Decimal(ny.denominator)
+            dnz = Decimal(nz.numerator) / Decimal(nz.denominator)
+            dnorm = (dnx * dnx + dny * dny + dnz * dnz).sqrt()
+            ux = _decimal_to_clean_str(dnx / dnorm)
+            uy = _decimal_to_clean_str(dny / dnorm)
+            uz = _decimal_to_clean_str(dnz / dnorm)
+        return _validate_direction(f"{ux},{uy},{uz}")
+    raise ValueError("directional closure_mode requires axis ('x'|'y'|'z') or normal (nx, ny, nz)")
+
+
 def _validate_source_nsets(source_nsets: object) -> dict[str, str]:
     if not isinstance(source_nsets, Mapping):
-        raise ValueError("source_nsets must be a mapping with keys {'nset_a', 'nset_b', 'method'} (optional 'direction')")
+        raise ValueError("source_nsets must be a mapping with keys {'nset_a', 'nset_b', 'method'} (and 'direction' for directional)")
     keys = set(source_nsets.keys())
     base_keys = {"nset_a", "nset_b", "method"}
     dir_keys = {"nset_a", "nset_b", "method", "direction"}
@@ -257,7 +355,11 @@ def _validate_source_nsets(source_nsets: object) -> dict[str, str]:
         raise ValueError(
             f"source_nsets.method must be one of {ALLOWED_CLOSURE_MODES}, got {out['method']!r}"
         )
-    if "direction" in out and out["method"] != "directional":
+    if out["method"] == "directional":
+        if "direction" not in out:
+            raise ValueError("source_nsets.direction is required when source_nsets.method == 'directional'")
+        _validate_direction(out["direction"])
+    elif "direction" in out:
         raise ValueError("source_nsets.direction is only valid when source_nsets.method == 'directional'")
     return out
 
@@ -927,7 +1029,7 @@ def _lookup_nset(
     )
 
 
-def _compute_closure_um(
+def _compute_closure_detail(
     nodes_a: Sequence[tuple[Fraction, Fraction, Fraction]],
     nodes_b: Sequence[tuple[Fraction, Fraction, Fraction]],
     *,
@@ -935,8 +1037,8 @@ def _compute_closure_um(
     closure_mode: str,
     axis: str | None = None,
     normal: tuple[Fraction, Fraction, Fraction] | None = None,
-) -> int:
-    """Compute exact conservative integer micrometer gap closure between nodal sets A and B."""
+) -> tuple[int, Decimal]:
+    """Compute `(conservative_closure_um, raw_closure_in_solver_length_units)`."""
     if not nodes_a or not nodes_b:
         raise ValueError("Nodal displacement sets A and B must both be non-empty")
     if closure_mode not in ALLOWED_CLOSURE_MODES:
@@ -971,36 +1073,65 @@ def _compute_closure_um(
         norm_sq = nx * nx + ny * ny + nz * nz
         if norm_sq <= 0:
             raise ValueError("normal vector must be non-zero")
-        max_a = max((ux * nx + uy * ny + uz * nz) * length_to_um for ux, uy, uz in nodes_a)
-        min_b = min((ux * nx + uy * ny + uz * nz) * length_to_um for ux, uy, uz in nodes_b)
-        raw = max_a - min_b
-        if raw <= 0:
-            return 0
-        if norm_sq == 1:
-            return _ceil_fraction(raw)
-        return _ceil_sqrt_fraction((raw * raw) / norm_sq)
+        max_a_len = max(ux * nx + uy * ny + uz * nz for ux, uy, uz in nodes_a)
+        min_b_len = min(ux * nx + uy * ny + uz * nz for ux, uy, uz in nodes_b)
+        raw_len = max_a_len - min_b_len
+        if raw_len <= 0:
+            return 0, Decimal(0)
+        with localcontext() as ctx:
+            ctx.prec = 50
+            d_raw = Decimal(raw_len.numerator) / Decimal(raw_len.denominator)
+            if norm_sq == 1:
+                return _ceil_fraction(raw_len * length_to_um), d_raw
+            d_norm = (Decimal(norm_sq.numerator) / Decimal(norm_sq.denominator)).sqrt()
+            scaled = raw_len * length_to_um
+            return _ceil_sqrt_fraction((scaled * scaled) / norm_sq), d_raw / d_norm
 
     if axis is not None or normal is not None:
         raise ValueError(f"axis/normal are only valid for closure_mode='directional', not {closure_mode!r}")
 
     scale_sq = length_to_um * length_to_um
     if closure_mode == "radial_xy":
-        a_sq = max((ux * ux + uy * uy) * scale_sq for ux, uy, _ in nodes_a)
-        b_sq = max((ux * ux + uy * uy) * scale_sq for ux, uy, _ in nodes_b)
-        return _ceil_sum_of_sqrts(a_sq, b_sq)
-    if closure_mode == "radial_xz":
-        a_sq = max((ux * ux + uz * uz) * scale_sq for ux, _, uz in nodes_a)
-        b_sq = max((ux * ux + uz * uz) * scale_sq for ux, _, uz in nodes_b)
-        return _ceil_sum_of_sqrts(a_sq, b_sq)
-    if closure_mode == "radial_yz":
-        a_sq = max((uy * uy + uz * uz) * scale_sq for _, uy, uz in nodes_a)
-        b_sq = max((uy * uy + uz * uz) * scale_sq for _, uy, uz in nodes_b)
-        return _ceil_sum_of_sqrts(a_sq, b_sq)
+        a_sq_len = max(ux * ux + uy * uy for ux, uy, _ in nodes_a)
+        b_sq_len = max(ux * ux + uy * uy for ux, uy, _ in nodes_b)
+    elif closure_mode == "radial_xz":
+        a_sq_len = max(ux * ux + uz * uz for ux, _, uz in nodes_a)
+        b_sq_len = max(ux * ux + uz * uz for ux, _, uz in nodes_b)
+    elif closure_mode == "radial_yz":
+        a_sq_len = max(uy * uy + uz * uz for _, uy, uz in nodes_a)
+        b_sq_len = max(uy * uy + uz * uz for _, uy, uz in nodes_b)
+    else:
+        # omnidirectional: strict triangle-inequality upper bound max||u_A|| + max||u_B||
+        a_sq_len = max(ux * ux + uy * uy + uz * uz for ux, uy, uz in nodes_a)
+        b_sq_len = max(ux * ux + uy * uy + uz * uz for ux, uy, uz in nodes_b)
 
-    # omnidirectional: strict triangle-inequality upper bound max||u_A|| + max||u_B||
-    a_sq = max((ux * ux + uy * uy + uz * uz) * scale_sq for ux, uy, uz in nodes_a)
-    b_sq = max((ux * ux + uy * uy + uz * uz) * scale_sq for ux, uy, uz in nodes_b)
-    return _ceil_sum_of_sqrts(a_sq, b_sq)
+    with localcontext() as ctx:
+        ctx.prec = 50
+        da = (Decimal(a_sq_len.numerator) / Decimal(a_sq_len.denominator)).sqrt() if a_sq_len > 0 else Decimal(0)
+        db = (Decimal(b_sq_len.numerator) / Decimal(b_sq_len.denominator)).sqrt() if b_sq_len > 0 else Decimal(0)
+        raw_dec = da + db
+    return _ceil_sum_of_sqrts(a_sq_len * scale_sq, b_sq_len * scale_sq), raw_dec
+
+
+def _compute_closure_um(
+    nodes_a: Sequence[tuple[Fraction, Fraction, Fraction]],
+    nodes_b: Sequence[tuple[Fraction, Fraction, Fraction]],
+    *,
+    length_to_um: Fraction,
+    closure_mode: str,
+    axis: str | None = None,
+    normal: tuple[Fraction, Fraction, Fraction] | None = None,
+) -> int:
+    """Compute exact conservative integer micrometer gap closure between nodal sets A and B."""
+    closure_um, _ = _compute_closure_detail(
+        nodes_a,
+        nodes_b,
+        length_to_um=length_to_um,
+        closure_mode=closure_mode,
+        axis=axis,
+        normal=normal,
+    )
+    return closure_um
 
 
 def _parse_normal_vec(raw: str | Sequence[object]) -> tuple[Fraction, Fraction, Fraction]:
@@ -1032,8 +1163,8 @@ def _extract_single_solver_closure(
     normal: tuple[Fraction, Fraction, Fraction] | None,
     inp_path: Path | None = None,
     solver_b_path: Path | None = None,
-) -> tuple[int, str, list[str], str, str, dict[str, Any]]:
-    """Extract `(closure_um, analysis_kind, analysis_kinds, actual_a, actual_b, ev)` from raw solver file(s)."""
+) -> tuple[int, Decimal, str, list[str], str, str, dict[str, Any]]:
+    """Extract `(closure_um, raw_closure_len, analysis_kind, analysis_kinds, actual_a, actual_b, ev)`."""
     chosen = extract_solver.detect_solver(solver_path)
     ev = extract_solver.extract_solver_evidence(
         solver_path,
@@ -1076,7 +1207,7 @@ def _extract_single_solver_closure(
     else:
         raise ValueError(f"Unsupported solver kind {chosen!r} for {solver_path}")
 
-    closure_um = _compute_closure_um(
+    closure_um, raw_closure_len = _compute_closure_detail(
         nodes_a,
         nodes_b,
         length_to_um=length_to_um,
@@ -1084,11 +1215,18 @@ def _extract_single_solver_closure(
         axis=axis,
         normal=normal,
     )
-    return closure_um, ak, aks, actual_a, actual_b, ev
+    return closure_um, raw_closure_len, ak, aks, actual_a, actual_b, ev
 
 
 def _reject_nonfinite_json_constant(tok: str) -> Any:
     raise ValueError(f"Non-finite JSON constant {tok!r} in GCI report")
+
+
+def _as_finite_decimal(val: object) -> Decimal | None:
+    if val is None or isinstance(val, bool) or not isinstance(val, (int, Decimal)):
+        return None
+    d = Decimal(val) if isinstance(val, int) else val
+    return d if d.is_finite() else None
 
 
 def _load_gci_uncertainty_um(
@@ -1099,8 +1237,9 @@ def _load_gci_uncertainty_um(
     expected_mode: str | None = None,
     expected_revision: str | None = None,
     expected_unit_system: str | None = None,
+    expected_qoi_value: Decimal | None = None,
 ) -> tuple[int, bool, str | None]:
-    """Read `gci.py --json` report with lossless Decimal parsing and strict F5/F6 verification.
+    """Read `gci.py --json` report with lossless Decimal parsing and strict F5/F6/Q2/Q11 verification.
 
     Returns `(u_num_um, gci_passed, blocker_reason)`.
     """
@@ -1115,12 +1254,9 @@ def _load_gci_uncertainty_um(
     if not isinstance(data, Mapping):
         raise ValueError("GCI report JSON must be an object")
 
-    raw_abs = data.get("gci_fine_abs")
-    if raw_abs is None or isinstance(raw_abs, bool) or not isinstance(raw_abs, (int, Decimal)):
-        return 0, False, f"gci_report missing finite numeric gci_fine_abs (got {raw_abs!r})"
-    dec_abs = Decimal(raw_abs) if isinstance(raw_abs, int) else raw_abs
-    if not dec_abs.is_finite() or dec_abs < 0:
-        return 0, False, f"gci_report has invalid gci_fine_abs={raw_abs!r}"
+    dec_abs = _as_finite_decimal(data.get("gci_fine_abs"))
+    if dec_abs is None or dec_abs < 0:
+        return 0, False, f"gci_report missing valid finite non-negative gci_fine_abs (got {data.get('gci_fine_abs')!r})"
     u_frac = Fraction(dec_abs) * length_to_um
     u_um = _ceil_fraction(u_frac)
 
@@ -1136,7 +1272,7 @@ def _load_gci_uncertainty_um(
                 f"GCI report unit_system ({gci_us!r}) mismatches expected unit_system ({expected_unit_system!r})"
             )
 
-    # F5: QUALIFIED requires a complete, valid triad_envelope.v1 (bare JSON stays DIAGNOSTIC).
+    # F5 / Q11: QUALIFIED requires a complete, valid triad_envelope.v1 (bare JSON stays DIAGNOSTIC).
     if not isinstance(env, Mapping):
         return u_um, False, "gci_report missing required triad_envelope.v1 for QUALIFIED"
     if env.get("schema") != units_check.TRIAD_ENVELOPE_SCHEMA:
@@ -1150,19 +1286,87 @@ def _load_gci_uncertainty_um(
     if not isinstance(env_tv, str) or not env_tv.strip() or env_tv != env_tv.strip():
         return u_um, False, f"gci_report triad_envelope.tool_version invalid: {env_tv!r}"
     units_check.validate_sha256(env.get("input_sha256"), "gci_report.triad_envelope.input_sha256", allow_none=False)
-    env_checked = env.get("checked_items")
-    if not isinstance(env_checked, list) or not env_checked:
-        return u_um, False, "gci_report triad_envelope.checked_items must be a non-empty list"
-
-    env_cad = env.get("cad_sha256")
-    if env_cad is not None and expected_cad_sha256 is not None:
-        norm_env_cad = units_check.validate_sha256(str(env_cad), "gci_report.cad_sha256")
-        if norm_env_cad != expected_cad_sha256:
-            raise ValueError(
-                f"GCI report cad_sha256 ({norm_env_cad[:12]}...) mismatches expected cad_sha256 ({expected_cad_sha256[:12]}...)"
-            )
 
     blockers: list[str] = []
+
+    # Q11: strictly validate triad_envelope.cad_sha256, revision, modes_checked, checked_items, skipped_checks.
+    if "cad_sha256" not in env:
+        blockers.append("gci_report triad_envelope missing required field 'cad_sha256'")
+    else:
+        env_cad = env["cad_sha256"]
+        if env_cad is None:
+            if expected_cad_sha256 is not None:
+                blockers.append("gci_report triad_envelope.cad_sha256 is null (unbound to CAD)")
+        else:
+            norm_env_cad = units_check.validate_sha256(str(env_cad), "gci_report.cad_sha256")
+            if expected_cad_sha256 is not None and norm_env_cad != expected_cad_sha256:
+                raise ValueError(
+                    f"GCI report cad_sha256 ({norm_env_cad[:12]}...) mismatches expected cad_sha256 ({expected_cad_sha256[:12]}...)"
+                )
+
+    if "revision" not in env:
+        blockers.append("gci_report triad_envelope missing required field 'revision'")
+    else:
+        env_rev = env["revision"]
+        if env_rev is None:
+            if expected_revision is not None:
+                blockers.append("gci_report triad_envelope.revision is null (unbound to revision)")
+        elif not isinstance(env_rev, str) or not env_rev.strip() or env_rev != env_rev.strip():
+            blockers.append(f"gci_report triad_envelope.revision invalid: {env_rev!r}")
+        elif expected_revision is not None and env_rev != expected_revision.strip():
+            blockers.append(
+                f"gci_report revision ({env_rev!r}) mismatches clearance revision ({expected_revision.strip()!r})"
+            )
+
+    if "modes_checked" not in env or not isinstance(env["modes_checked"], list) or not env["modes_checked"]:
+        blockers.append("gci_report triad_envelope.modes_checked must be a non-empty list of mode names")
+    else:
+        raw_modes = env["modes_checked"]
+        if any(not isinstance(m, str) or not m.strip() or m != m.strip() for m in raw_modes):
+            blockers.append(f"gci_report triad_envelope.modes_checked contains invalid entries: {raw_modes!r}")
+        elif len(raw_modes) != len(set(raw_modes)):
+            blockers.append("gci_report triad_envelope.modes_checked contains duplicates")
+        elif expected_mode is not None and expected_mode.strip() not in raw_modes:
+            blockers.append(
+                f"gci_report modes_checked ({raw_modes!r}) does not include mode ({expected_mode.strip()!r})"
+            )
+
+    env_checked = env.get("checked_items")
+    checked_set: set[str] = set()
+    if not isinstance(env_checked, list) or not env_checked:
+        blockers.append("gci_report triad_envelope.checked_items must be a non-empty list")
+    elif any(not isinstance(x, str) or not x.strip() or x != x.strip() for x in env_checked):
+        blockers.append(f"gci_report triad_envelope.checked_items contains non-string/invalid items: {env_checked!r}")
+    elif len(env_checked) != len(set(env_checked)):
+        blockers.append("gci_report triad_envelope.checked_items contains duplicates")
+    else:
+        checked_set = set(env_checked)
+        unknown_chk = sorted(checked_set - _GCI_CANONICAL_CHECKS)
+        if unknown_chk:
+            blockers.append(f"gci_report triad_envelope.checked_items has non-canonical items: {unknown_chk}")
+        missing_base = sorted(_GCI_BASE_REQUIRED_CHECKS - checked_set)
+        if missing_base:
+            blockers.append(f"gci_report triad_envelope.checked_items missing required GCI checks: {missing_base}")
+        if not (checked_set & {"abs_tol_band", "relative_gci_band"}):
+            blockers.append("gci_report triad_envelope.checked_items missing band check (abs_tol_band/relative_gci_band)")
+        if not (checked_set & {"formal_order_corroboration", "four_grid_corroboration"}):
+            blockers.append("gci_report triad_envelope.checked_items missing order corroboration check")
+
+    if "skipped_checks" in env:
+        env_skipped = env["skipped_checks"]
+        if not isinstance(env_skipped, list) or any(
+            not isinstance(x, str) or not x.strip() or x != x.strip() for x in env_skipped
+        ):
+            blockers.append(f"gci_report triad_envelope.skipped_checks invalid: {env_skipped!r}")
+        else:
+            skipped_set = set(env_skipped)
+            unknown_skip = sorted(skipped_set - _GCI_CANONICAL_CHECKS)
+            if unknown_skip:
+                blockers.append(f"gci_report triad_envelope.skipped_checks has non-canonical items: {unknown_skip}")
+            overlap = sorted(checked_set & skipped_set)
+            if overlap:
+                blockers.append(f"gci_report triad_envelope checked/skipped overlap: {overlap}")
+
     if data.get("valid") is not True:
         blockers.append(f"gci_report valid={data.get('valid')!r} (must be True)")
 
@@ -1180,21 +1384,80 @@ def _load_gci_uncertainty_um(
     if "exit_code" in data and (isinstance(data["exit_code"], bool) or data["exit_code"] != 0):
         blockers.append(f"gci_report exit_code={data['exit_code']!r} (must be 0)")
 
-    env_rev = env.get("revision")
-    if env_rev is not None:
-        if not isinstance(env_rev, str) or not env_rev.strip():
-            blockers.append(f"gci_report triad_envelope.revision invalid: {env_rev!r}")
-        elif expected_revision is not None and env_rev.strip() != expected_revision.strip():
-            blockers.append(
-                f"gci_report revision ({env_rev.strip()!r}) mismatches clearance revision ({expected_revision.strip()!r})"
-            )
+    # Q2: independently recompute gci_fine_abs from primary GCI report quantities (Fs, r21, p, |f1-f2|)
+    #     and reject edited/underestimated gci_fine_abs OR mismatched fine QoI f1!
+    d_fs = _as_finite_decimal(data.get("Fs"))
+    d_r21 = _as_finite_decimal(data.get("r21"))
+    d_p = _as_finite_decimal(data.get("observed_order_p"))
+    d_e21 = _as_finite_decimal(data.get("qoi_change_21_abs"))
+    d_f1 = _as_finite_decimal(data.get("f1") if "f1" in data else data.get("f_fine"))
+    d_f2 = _as_finite_decimal(data.get("f2"))
+    recomputed_abs: Decimal | None = None
 
-    env_modes = env.get("modes_checked")
-    if isinstance(env_modes, list) and env_modes and expected_mode is not None:
-        if expected_mode.strip() not in [str(m).strip() for m in env_modes]:
-            blockers.append(
-                f"gci_report modes_checked ({env_modes!r}) does not include mode ({expected_mode.strip()!r})"
-            )
+    if d_fs is None or d_r21 is None or d_p is None or d_e21 is None:
+        blockers.append("gci_report missing primary GCI fields (Fs, r21, observed_order_p, qoi_change_21_abs) for recomputation")
+    elif d_fs < Decimal("1.25") or d_r21 < Decimal("1.3") or d_p <= 0 or d_e21 <= 0:
+        blockers.append(
+            f"gci_report primary parameters fail PASS bounds (Fs={d_fs}, r21={d_r21}, p={d_p}, qoi_change_21_abs={d_e21})"
+        )
+    else:
+        with localcontext() as ctx:
+            ctx.prec = 50
+            if d_f1 is not None and d_f2 is not None:
+                e21_from_f = abs(d_f1 - d_f2)
+                if abs(e21_from_f - d_e21) > max(Decimal("1e-12"), Decimal("1e-5") * d_e21):
+                    blockers.append(
+                        f"gci_report |f1-f2|={e21_from_f} disagrees with qoi_change_21_abs={d_e21}"
+                    )
+            denom = (d_p * d_r21.ln()).exp() - Decimal(1)
+            if denom <= 0:
+                blockers.append(f"gci_report non-positive GCI denominator (r21^p - 1 = {denom})")
+            else:
+                recomputed_abs = (d_fs * d_e21) / denom
+                tol_abs = max(Decimal("1e-12"), Decimal("1e-4") * recomputed_abs)
+                if abs(dec_abs - recomputed_abs) > tol_abs:
+                    blockers.append(
+                        f"gci_report gci_fine_abs={dec_abs} disagrees with recomputed "
+                        f"Fs*|f1-f2|/(r21^p-1)={recomputed_abs}"
+                    )
+                # Conservative ceiling: never allow an edited/underestimated gci_fine_abs to shrink u_num_um!
+                eff_dec_abs = max(dec_abs, recomputed_abs)
+                u_um = _ceil_fraction(Fraction(eff_dec_abs) * length_to_um)
+
+    # Q2: verify GCI fine-grid QoI f1 matches the extracted fine clearance closure (within 1e-3 um = 1e-9 m / 1e-6 mm)!
+    if expected_qoi_value is not None:
+        with localcontext() as ctx:
+            ctx.prec = 50
+            tol_len = Decimal("1e-3") / (Decimal(length_to_um.numerator) / Decimal(length_to_um.denominator))
+            f1_candidates: list[tuple[str, Decimal]] = []
+            if d_f1 is not None:
+                f1_candidates.append(("f1", d_f1))
+            d_qoi_pct = _as_finite_decimal(data.get("qoi_change_21_pct"))
+            if d_e21 is not None and d_qoi_pct is not None and d_qoi_pct > 0:
+                f1_candidates.append(("qoi_change_21_abs/pct", (d_e21 * Decimal(100)) / d_qoi_pct))
+            d_gci_pct = _as_finite_decimal(data.get("gci_fine_pct"))
+            if recomputed_abs is not None and d_gci_pct is not None and d_gci_pct > 0:
+                f1_candidates.append(("recomputed_gci/pct", (recomputed_abs * Decimal(100)) / d_gci_pct))
+
+            if not f1_candidates:
+                if data.get("f1_zero") is True:
+                    if abs(expected_qoi_value) > tol_len:
+                        blockers.append(
+                            f"gci_report f1_zero=True mismatches extracted closure={expected_qoi_value}"
+                        )
+                else:
+                    blockers.append("gci_report lacks fine-grid QoI f1 to verify against extracted closure")
+            else:
+                for label, cand in f1_candidates:
+                    if label == "f1" and cand < 0 and expected_qoi_value > 0:
+                        blockers.append(
+                            f"gci_report {label}={cand} has opposite sign to extracted closure={expected_qoi_value}"
+                        )
+                    elif abs(abs(cand) - expected_qoi_value) > tol_len:
+                        blockers.append(
+                            f"gci_report fine QoI ({label}={cand}) mismatches extracted closure "
+                            f"({expected_qoi_value}, tol={tol_len})"
+                        )
 
     if blockers:
         return u_um, False, "; ".join(blockers)
@@ -1321,9 +1584,15 @@ def extract_clearance_from_solver(
         )
 
     norm_vec = _parse_normal_vec(normal) if normal is not None else None
+    dir_token: str | None = None
+    if closure_mode == "directional":
+        dir_token = _canonical_direction_token(axis, norm_vec)
+    elif axis is not None or normal is not None:
+        raise ValueError(f"axis/normal are only valid for closure_mode='directional', not {closure_mode!r}")
 
     dg_thermal_um = 0
     dg_mech_um = 0
+    raw_closure_len: Decimal | None = None
     actual_a = nset_a
     actual_b = nset_b
     primary_solver_path: Path
@@ -1376,7 +1645,7 @@ def extract_clearance_from_solver(
             dg_thermal_um = 0
             dg_mech_um = 0
         else:
-            closure_um, analysis_kind, _aks, actual_a, actual_b, _ev = _extract_single_solver_closure(
+            closure_um, raw_closure_len, analysis_kind, _aks, actual_a, actual_b, _ev = _extract_single_solver_closure(
                 primary_solver_path,
                 nset_a=nset_a,
                 nset_b=nset_b,
@@ -1419,7 +1688,7 @@ def extract_clearance_from_solver(
                     f"thermal_solver {th_p.name} detected analysis_kind={th_ak!r} (requires 'thermo_mechanical')"
                 )
             else:
-                dg_thermal_um, _, _, actual_a, actual_b, _ = _extract_single_solver_closure(
+                dg_thermal_um, th_raw_len, _, _, actual_a, actual_b, _ = _extract_single_solver_closure(
                     th_p,
                     nset_a=nset_a,
                     nset_b=nset_b,
@@ -1429,6 +1698,7 @@ def extract_clearance_from_solver(
                     normal=norm_vec,
                     inp_path=th_inp,
                 )
+                raw_closure_len = th_raw_len if raw_closure_len is None else raw_closure_len + th_raw_len
 
         if mech_solver_path is not None:
             mc_p = Path(mech_solver_path)
@@ -1447,7 +1717,7 @@ def extract_clearance_from_solver(
                     f"mech_solver {mc_p.name} detected analysis_kind={mc_ak!r} (requires 'static' or 'thermo_mechanical')"
                 )
             else:
-                dg_mech_um, _, _, actual_a, actual_b, _ = _extract_single_solver_closure(
+                dg_mech_um, mc_raw_len, _, _, actual_a, actual_b, _ = _extract_single_solver_closure(
                     mc_p,
                     nset_a=nset_a,
                     nset_b=nset_b,
@@ -1457,6 +1727,7 @@ def extract_clearance_from_solver(
                     normal=norm_vec,
                     inp_path=mc_inp,
                 )
+                raw_closure_len = mc_raw_len if raw_closure_len is None else raw_closure_len + mc_raw_len
         analysis_kind = extract_solver._resolve_primary_analysis_kind(ak_list)
 
     if mesh_manifest_path is not None:
@@ -1484,6 +1755,7 @@ def extract_clearance_from_solver(
             expected_mode=mode,
             expected_revision=revision,
             expected_unit_system=canon_unit_system,
+            expected_qoi_value=raw_closure_len,
         )
         eff_u_kind = "gci_bound"
         eff_prov_u = "computed_solver"
@@ -1500,19 +1772,8 @@ def extract_clearance_from_solver(
         "nset_b": actual_b.strip(),
         "method": closure_mode,
     }
-    if closure_mode == "directional":
-        if axis is not None:
-            ax_clean = axis.strip().lower()
-            dir_tok = ax_clean if ax_clean.startswith(("+", "-")) else f"+{ax_clean}"
-        elif norm_vec is not None:
-            dir_tok = ",".join(
-                str(v.numerator) if v.denominator == 1 else f"{v.numerator}/{v.denominator}"
-                for v in norm_vec
-            )
-        else:
-            dir_tok = ""
-        if dir_tok:
-            source_nsets_payload["direction"] = dir_tok
+    if dir_token is not None:
+        source_nsets_payload["direction"] = dir_token
 
     return build_working_clearance_fem(
         clearance_id=clearance_id,
