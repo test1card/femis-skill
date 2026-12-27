@@ -23,7 +23,7 @@ import re
 import sys
 import tempfile
 from collections.abc import Mapping, Sequence
-from decimal import Decimal, InvalidOperation, ROUND_CEILING, localcontext
+from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_FLOOR, localcontext
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -759,11 +759,35 @@ def _parse_exact_decimal_fraction(tok: str) -> Fraction | None:
     return Fraction(dec)
 
 
+_CCX_SIGNED_INT_RE = re.compile(r"^([+-]?)([0-9]+)$")
+
+
+def _parse_ccx_positive_node_id(raw_tok: str, *, context_label: str) -> int | None:
+    """Parse a CalculiX positive node ID (accepting optional leading '+', rejecting <=0 / '-' / bare '+').
+
+    Returns `int` if the token is a signed/unsigned integer, or `None` if it is an NSET identifier.
+    """
+    compact = re.sub(r"[ \t]+", "", raw_tok)
+    if compact in ("+", "-"):
+        raise ValueError(f"Malformed signed token {raw_tok!r} in {context_label}")
+    m = _CCX_SIGNED_INT_RE.fullmatch(compact)
+    if m is None:
+        return None
+    sign, digits = m.group(1), m.group(2)
+    val = int(digits)
+    if sign == "-" or val <= 0:
+        raise ValueError(f"Non-positive node/range ID {raw_tok!r} in {context_label}")
+    return val
+
+
 def _parse_ccx_inp_nsets(inp_path: Path) -> dict[str, set[int]]:
     """Extract all `*NSET` (including `GENERATE`, nested sets, and `*NODE, NSET=...`) from a CalculiX .inp tree.
 
-    R4-01 / §8.4: strips all spaces/tabs inside CalculiX keyword names and parameters before matching
-    (e.g. `*NSET, NSET = VESSEL_INNER`, `*N SET, NSET=VESSEL_INNER`), matching ccx 1:1.
+    R4-01 / R5-01 (§8.4, §9.2):
+    - Strips all spaces/tabs inside CalculiX keyword names, parameters, and unquoted `*INCLUDE INPUT=`.
+    - Accepts optional leading `+` on positive node IDs (`+502 -> 502`, rejecting `<= 0` or `-`).
+    - Strips internal whitespace inside NSET references (`TIP SET -> TIPSET`).
+    - Fails closed (`FileNotFoundError` / `ValueError`) on missing `*INCLUDE` or unresolved NSET reference!
     """
     if not inp_path.is_file():
         return {}
@@ -773,7 +797,7 @@ def _parse_ccx_inp_nsets(inp_path: Path) -> dict[str, set[int]]:
     cur_nset: str | None = None
     cur_generate = False
 
-    for s in extract_solver._iter_ccx_inp_lines(inp_path):
+    for s in extract_solver._iter_ccx_inp_lines(inp_path, strict_includes=True):
         if s.startswith("*"):
             cur_mode = None
             cur_nset = None
@@ -817,50 +841,58 @@ def _parse_ccx_inp_nsets(inp_path: Path) -> dict[str, set[int]]:
 
         if cur_mode == "NODE" and cur_nset is not None:
             first_tok = s.split(",", 1)[0].strip()
-            if first_tok.isdigit():
-                nid = int(first_tok)
-                if nid > 0:
-                    nsets[cur_nset].add(nid)
+            nid = _parse_ccx_positive_node_id(first_tok, context_label=f"*NODE {cur_nset!r} in {inp_path.name}")
+            if nid is not None:
+                nsets[cur_nset].add(nid)
         elif cur_mode == "NSET" and cur_nset is not None:
             toks = [t.strip() for t in s.split(",") if t.strip()]
             if not toks:
                 continue
+            ctx_lbl = f"*NSET {cur_nset!r} in {inp_path.name}"
             if cur_generate:
-                if len(toks) not in (2, 3) or not all(t.isdigit() for t in toks):
+                if len(toks) not in (2, 3):
                     raise ValueError(
                         f"Malformed *NSET, GENERATE line for {cur_nset!r} in {inp_path.name}: {s!r}"
                     )
-                start_id = int(toks[0])
-                end_id = int(toks[1])
-                step_id = int(toks[2]) if len(toks) == 3 else 1
-                if start_id <= 0 or end_id < start_id or step_id <= 0:
+                parsed_gen = [_parse_ccx_positive_node_id(t, context_label=ctx_lbl) for t in toks]
+                if any(v is None for v in parsed_gen):
+                    raise ValueError(
+                        f"Non-integer *NSET, GENERATE line for {cur_nset!r} in {inp_path.name}: {s!r}"
+                    )
+                start_id = parsed_gen[0]
+                end_id = parsed_gen[1]
+                step_id = parsed_gen[2] if len(parsed_gen) == 3 else 1
+                assert start_id is not None and end_id is not None and step_id is not None
+                if end_id < start_id:
                     raise ValueError(
                         f"Invalid *NSET, GENERATE range ({start_id}, {end_id}, {step_id}) for {cur_nset!r}"
                     )
                 nsets[cur_nset].update(range(start_id, end_id + 1, step_id))
             else:
                 for tok in toks:
-                    if tok.isdigit():
-                        nid = int(tok)
-                        if nid <= 0:
-                            raise ValueError(f"Non-positive node ID {nid} in *NSET {cur_nset!r}")
+                    nid = _parse_ccx_positive_node_id(tok, context_label=ctx_lbl)
+                    if nid is not None:
                         nsets[cur_nset].add(nid)
                     else:
                         pending_refs.append((cur_nset, re.sub(r"[ \t]+", "", tok).upper()))
 
-    # Resolve nested NSET references iteratively to a fixed point.
+    # Resolve nested NSET references iteratively and FAIL CLOSED on any unresolved reference (R5-01)!
     if pending_refs:
+        unresolved = sorted({(dst, src) for dst, src in pending_refs if src not in nsets})
+        if unresolved:
+            raise ValueError(
+                f"Unresolved *NSET reference(s) in {inp_path.name}: {unresolved[:5]}"
+            )
         changed = True
         for _ in range(len(pending_refs) + 2):
             if not changed:
                 break
             changed = False
             for dst, src in pending_refs:
-                if src in nsets:
-                    before = len(nsets[dst])
-                    nsets[dst].update(nsets[src])
-                    if len(nsets[dst]) != before:
-                        changed = True
+                before = len(nsets[dst])
+                nsets[dst].update(nsets[src])
+                if len(nsets[dst]) != before:
+                    changed = True
     return nsets
 
 
@@ -1513,11 +1545,12 @@ def _parse_gci_primary_decimal(
     key: str,
     blockers: list[str],
 ) -> Decimal | None:
-    """Read primary numeric GCI field `key` alongside optional lossless `{key}_str` (R4-03).
+    """Read primary numeric GCI field `key` alongside optional authoritative lossless `{key}_str` (R4-03 / R5-02 / §9.5).
 
     - Rejects missing numeric `key` even if `{key}_str` is present.
-    - Rejects conflicts where `float(key_str) != float(key)` (e.g. tampering `f3 = 2*f1`).
-    - When consistent, uses the higher-precision lossless Decimal representation!
+    - When `{key}_str` is present, it is ALWAYS authoritative (no mantissa-length heuristic!).
+    - Numeric `{key}` MUST equal either exact `{key}_str` OR its float64 projection `Decimal(str(float(d_str)))`;
+      any other divergence records a conflict blocker (DIAGNOSTIC).
     """
     str_key = f"{key}_str"
     has_num = key in data and data[key] is not None
@@ -1544,13 +1577,16 @@ def _parse_gci_primary_decimal(
     if not d_str.is_finite():
         blockers.append(f"gci_report field {str_key!r} is non-finite: {raw_s!r}")
         return d_num
-    if float(d_str) != float(d_num):
-        blockers.append(f"gci_report {key}={d_num} conflicts with {str_key}={d_str}")
-        return d_num
-    # Both agree to float64; keep whichever token carries more significant digits (handles both
-    # lossless gci.py `f3_str` and hand-restored high-precision JSON `f3` in `exact_f3_in_json`).
-    if len(d_num.as_tuple().digits) > len(d_str.as_tuple().digits):
-        return d_num
+    f_str = float(d_str)
+    if not math.isfinite(f_str):
+        blockers.append(f"gci_report field {str_key!r} overflows float64: {raw_s!r}")
+        return d_str
+    proj_dec = Decimal(str(f_str))
+    if d_num != d_str and d_num != proj_dec:
+        blockers.append(
+            f"gci_report {key}={d_num} conflicts with authoritative {str_key}={d_str} "
+            f"(float64 projection={proj_dec})"
+        )
     return d_str
 
 
@@ -1564,7 +1600,7 @@ def _exact_or_certified_gci_abs_um_ceil(
     fs: Decimal,
     length_to_um: Fraction,
 ) -> tuple[int, Decimal]:
-    """Compute exact (uniform r21==r32) or certified 80-digit upper-bound (general r) GCI_fine_abs (R4-03 / §8.6).
+    """Compute exact (uniform r21==r32) or certified 80-digit upper-bound (general r) GCI_fine_abs (R4-03 / R5-10 / §9.1).
 
     Returns `(u_num_um_ceil, gci_fine_abs_upper_decimal)`.
     """
@@ -1590,9 +1626,10 @@ def _exact_or_certified_gci_abs_um_ceil(
             gci_dec = Decimal(gci_q.numerator) / Decimal(gci_q.denominator)
         return u_um, gci_dec
 
-    # Case 2: general non-uniform ratio -> solve exact Celik/Roache fixed-point equation in 80-digit Decimal,
-    # certify a strict lower bound p_lo on p (verifying monotone residual sign), then evaluate
-    # GCI(p_lo) = Fs * |e21| / (r21^p_lo - 1) with ROUND_CEILING!
+    # Case 2: general non-uniform ratio (BOTH r32 < r21 and r32 > r21) -> solve exact Celik/Roache
+    # equation in 80-digit Decimal, certify a strict lower bound p_lo <= p* using the exact
+    # strictly-increasing Celik residual F(p) = r21^p * (r32^p - 1)/(r21^p - 1) - |e32/e21| <= 0
+    # with directed rounding, then evaluate GCI(p_lo) = Fs * |e21| / (r21^p_lo - 1) with ROUND_CEILING!
     with localcontext() as ctx:
         ctx.prec = 80
         de21 = abs(f2 - f1)
@@ -1605,6 +1642,7 @@ def _exact_or_certified_gci_abs_um_ceil(
         lnr32 = dr32.ln()
         ratio_e = de32 / de21
         p = (ratio_e.ln()) / lnr21
+        converged = False
         for _ in range(200):
             r21p = (p * lnr21).exp()
             r32p = (p * lnr32).exp()
@@ -1614,30 +1652,61 @@ def _exact_or_certified_gci_abs_um_ceil(
             p_next = (ratio_e.ln() + q_val) / lnr21
             if abs(p_next - p) <= Decimal("1e-65") * max(Decimal(1), abs(p_next)):
                 p = p_next
+                converged = True
                 break
             p = p_next
-        if p <= 0:
-            raise ValueError("Non-uniform GCI converged to non-positive order p")
-        # Certify strict lower bound p_lo < p via residual g(x) = (r32^x - 1)/(r21^x - 1) - |e32|/|e21|.
-        # For r32 > r21, g(x) is strictly increasing (so g(p_lo) <= 0 => p_lo <= p);
-        # for r32 < r21, g(x) is strictly decreasing (so g(p_lo) >= 0 => p_lo <= p).
+        if not converged or p <= 0:
+            raise ValueError("Non-uniform GCI failed to converge to a positive order p")
+
+        # Directed-rounding brackets for lnr21, lnr32, and ratio_e = |e32|/|e21|.
+        with localcontext() as ctx_lo:
+            ctx_lo.prec = 80
+            ctx_lo.rounding = ROUND_FLOOR
+            dr21_lo = h2 / h1
+            lnr21_lo = dr21_lo.ln()
+            ratio_e_lo = de32 / de21
+        with localcontext() as ctx_hi:
+            ctx_hi.prec = 80
+            ctx_hi.rounding = ROUND_CEILING
+            dr21_hi = h2 / h1
+            dr32_hi = h3 / h2
+            lnr21_hi = dr21_hi.ln()
+            lnr32_hi = dr32_hi.ln()
+
+        # F(p) = r21^p * (r32^p - 1)/(r21^p - 1) - |e32/e21| is STRICTLY INCREASING for ALL p > 0
+        # whenever r21 > 1 and r32 > 1 (both r32 < r21 and r32 > r21!).
+        # Certifying upper_bound(r21^p_lo * (r32^p_lo - 1)/(r21^p_lo - 1)) <= lower_bound(|e32/e21|)
+        # guarantees F(p_lo) <= 0 => p_lo <= p* => GCI(p*) <= GCI(p_lo)!
         step_eps = Decimal("1e-50") * max(Decimal(1), p)
         p_lo = p - step_eps
-        for _ in range(20):
+        denom_lo = Decimal(0)
+        for _ in range(25):
             if p_lo <= 0:
                 raise ValueError("Could not certify positive lower bound p_lo on observed order")
-            g_lo = (((p_lo * lnr32).exp() - Decimal(1)) / ((p_lo * lnr21).exp() - Decimal(1))) - ratio_e
-            if (dr32 > dr21 and g_lo <= 0) or (dr32 < dr21 and g_lo >= 0):
+            with localcontext() as ctx_lo:
+                ctx_lo.prec = 80
+                ctx_lo.rounding = ROUND_FLOOR
+                r21p_lo = (p_lo * lnr21_lo).exp()
+                denom_lo = r21p_lo - Decimal(1)
+            if denom_lo <= 0:
+                raise ValueError("Non-positive denominator in certified GCI bound")
+            with localcontext() as ctx_hi:
+                ctx_hi.prec = 80
+                ctx_hi.rounding = ROUND_CEILING
+                r21p_hi = (p_lo * lnr21_hi).exp()
+                r32p_hi = (p_lo * lnr32_hi).exp()
+                lhs_upper = (r21p_hi * (r32p_hi - Decimal(1))) / denom_lo
+            if lhs_upper <= ratio_e_lo:
                 break
             step_eps *= Decimal(10)
             p_lo = p - step_eps
         else:
             raise ValueError("Failed to certify lower bound p_lo on observed order")
-        denom_lo = (p_lo * lnr21).exp() - Decimal(1)
-        if denom_lo <= 0:
-            raise ValueError("Non-positive denominator in certified GCI bound")
-        ctx.rounding = ROUND_CEILING
-        gci_upper = (fs * de21) / denom_lo
+
+        with localcontext() as ctx_hi:
+            ctx_hi.prec = 80
+            ctx_hi.rounding = ROUND_CEILING
+            gci_upper = (fs * de21) / denom_lo
         u_um = _ceil_fraction(Fraction(gci_upper) * length_to_um)
         return u_um, gci_upper
 

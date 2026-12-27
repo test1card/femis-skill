@@ -4081,5 +4081,222 @@ def test_astra_triad11_round4_r4_01_to_r4_04_and_r4_12_closed(tmp_path, capsys):
         })
 
 
+def test_astra_triad11_round5_r5_01_r5_02_r5_10_closed(tmp_path, capsys):
+    import json
+
+    cad = "2" * 64
+    sta_ok = (
+        "SUMMARY OF JOB INFORMATION\n"
+        "  STEP      INC     ATT  ITRS     TOT TIME     STEP TIME      INC TIME\n"
+        "     1          1     1     1  0.100000E+01  0.100000E+01  0.100000E+01\n"
+    )
+
+    # --- R5-01 (E2): CalculiX '+502', inner-space NSET refs ('TIP SET'), unquoted '*INCLUDE, INPUT=ti ps.inc' ---
+    (tmp_path / "tips.inc").write_text(
+        "*NSET, NSET=TIPSET\n+502, +507\n",
+        encoding="utf-8",
+    )
+    e2_cases = {
+        "sign": (
+            "*NSET,NSET=SHIELD_OUTER\n+100\n"
+            "*NSET,NSET=VESSEL_INNER\n262, +502,+507,+510,+515,+518\n"
+            "*STEP\n*STATIC\n*TEMPERATURE\nNALL, 70.0\n*END STEP\n",
+            {262, 502, 507, 510, 515, 518},
+        ),
+        "innerSpace": (
+            "*NSET,NSET=SHIELD_OUTER\n100\n"
+            "*NSET,NSET=TIPSET\n502, 507\n"
+            "*NSET,NSET=VESSEL_INNER\n262, TIP SET\n"
+            "*STEP\n*STATIC\n*TEMPERATURE\nNALL, 70.0\n*END STEP\n",
+            {262, 502, 507},
+        ),
+        "incSpace": (
+            "*NSET,NSET=SHIELD_OUTER\n100\n"
+            "*INCLUDE,INPUT=ti ps.inc\n"
+            "*NSET,NSET=VESSEL_INNER\n262, TIP SET\n"
+            "*STEP\n*STATIC\n*TEMPERATURE\nNALL, 70.0\n*END STEP\n",
+            {262, 502, 507},
+        ),
+        "signedGen": (
+            "*NSET,NSET=SHIELD_OUTER\n+100\n"
+            "*NSET,NSET=VESSEL_INNER,GENERATE\n+262, +264, +1\n"
+            "*STEP\n*STATIC\n*TEMPERATURE\nNALL, 70.0\n*END STEP\n",
+            {262, 263, 264},
+        ),
+    }
+    for tag, (inp_s, exp_vessel) in e2_cases.items():
+        inp_p = tmp_path / f"e2_{tag}.inp"
+        inp_p.write_text(inp_s, encoding="utf-8")
+        nsets = clearance_evidence._parse_ccx_inp_nsets(inp_p)
+        assert nsets["SHIELD_OUTER"] == {100}, f"E2 {tag}: {nsets}"
+        assert nsets["VESSEL_INNER"] == exp_vessel, f"E2 {tag}: {nsets}"
+
+        # Complete .dat -> QUALIFIED 479 um
+        v_lines = []
+        for nid in sorted(exp_vessel):
+            ux = "0.000000E+00" if nid == 262 else "-3.258525E-04"
+            v_lines.append(f"  {nid:6d} {ux}  0.000000E+00  0.000000E+00\n")
+        dat_full = (
+            "                        S T E P       1\n"
+            "                                INCREMENT     1\n"
+            " displacements (vx,vy,vz) for set SHIELD_OUTER and time  0.1000000E+01\n"
+            "     100  1.531230E-04  0.000000E+00  0.000000E+00\n"
+            " displacements (vx,vy,vz) for set VESSEL_INNER and time  0.1000000E+01\n"
+            + "".join(v_lines)
+        )
+        dp_full = tmp_path / f"e2_{tag}.dat"
+        dp_full.write_text(dat_full, encoding="utf-8")
+        (tmp_path / f"e2_{tag}.sta").write_text(sta_ok, encoding="utf-8")
+        (tmp_path / f"e2_{tag}.log").write_text(" Job finished\n", encoding="utf-8")
+        rec_ok = clearance_evidence.extract_clearance_from_solver(
+            clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+            nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=dp_full,
+            cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+            u_num_um=3, uncertainty_kind="interval_bound", revision="Rev B", qualified=True,
+        )
+        assert rec_ok["status"] == "QUALIFIED" and rec_ok["dg_thermal_um"] == 479, f"E2 {tag} full: {rec_ok}"
+
+        # Cut .dat (only node 262) MUST FAIL CLOSED (never QUALIFIED 154 um!)
+        dat_cut = (
+            "                        S T E P       1\n"
+            "                                INCREMENT     1\n"
+            " displacements (vx,vy,vz) for set SHIELD_OUTER and time  0.1000000E+01\n"
+            "     100  1.531230E-04  0.000000E+00  0.000000E+00\n"
+            " displacements (vx,vy,vz) for set VESSEL_INNER and time  0.1000000E+01\n"
+            "     262  0.000000E+00  0.000000E+00  0.000000E+00\n"
+        )
+        dp_cut = tmp_path / f"e2_{tag}_cut.dat"
+        dp_cut.write_text(dat_cut, encoding="utf-8")
+        (tmp_path / f"e2_{tag}_cut.inp").write_text(inp_s, encoding="utf-8")
+        (tmp_path / f"e2_{tag}_cut.sta").write_text(sta_ok, encoding="utf-8")
+        (tmp_path / f"e2_{tag}_cut.log").write_text(" Job finished\n", encoding="utf-8")
+        with pytest.raises(ValueError):
+            clearance_evidence.extract_clearance_from_solver(
+                clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+                nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=dp_cut,
+                cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+                u_num_um=3, uncertainty_kind="interval_bound", revision="Rev B", qualified=True,
+            )
+
+    # Missing *INCLUDE, unresolved NSET reference, and bad signed/non-positive IDs MUST fail closed!
+    p_miss_inc = tmp_path / "e2_miss_inc.inp"
+    p_miss_inc.write_text("*INCLUDE, INPUT=does_not_exist.inc\n*NSET,NSET=A\n1\n", encoding="utf-8")
+    with pytest.raises(FileNotFoundError):
+        clearance_evidence._parse_ccx_inp_nsets(p_miss_inc)
+
+    for bad_tag, bad_body in (
+        ("unresolved_ref", "*NSET,NSET=A\n1, NO_SUCH_SET\n"),
+        ("zero_id", "*NSET,NSET=A\n0\n"),
+        ("neg_id", "*NSET,NSET=A\n-5\n"),
+        ("bare_plus", "*NSET,NSET=A\n+\n"),
+    ):
+        p_bad = tmp_path / f"e2_{bad_tag}.inp"
+        p_bad.write_text(bad_body, encoding="utf-8")
+        with pytest.raises(ValueError):
+            clearance_evidence._parse_ccx_inp_nsets(p_bad)
+
+    # Shared base fixture with exact closure = 0.0004843912 m for E6 and E1
+    dp_base = tmp_path / "e6_e1_base.dat"
+    dp_base.write_text(
+        "                        S T E P       1\n"
+        "                                INCREMENT     1\n"
+        " displacements (vx,vy,vz) for set SHIELD_OUTER and time  0.1000000E+01\n"
+        "       1  3.000000E-04  0.000000E+00  0.000000E+00\n"
+        " displacements (vx,vy,vz) for set VESSEL_INNER and time  0.1000000E+01\n"
+        "       2 -1.843912E-04  0.000000E+00  0.000000E+00\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "e6_e1_base.inp").write_text(
+        "*NSET,NSET=SHIELD_OUTER\n1\n*NSET,NSET=VESSEL_INNER\n2\n"
+        "*STEP\n*STATIC\n*TEMPERATURE\nNALL, 70.0\n*END STEP\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "e6_e1_base.sta").write_text(sta_ok, encoding="utf-8")
+    (tmp_path / "e6_e1_base.log").write_text(" Job finished\n", encoding="utf-8")
+
+    # --- R5-02 (E6): authoritative <k>_str vs numeric <k> (no mantissa-length downgrade!) ---
+    rc_ba = gci.main([
+        "1", "0.0004843912", "2", "0.0004799912", "4", "0.0004634912000000000001",
+        "--formal-order", "2", "--json", "--canonical-status",
+        "--mode", "cryo", "--revision", "Rev B", "--cad-sha256", cad,
+    ])
+    assert rc_ba == 0
+    raw_ba = capsys.readouterr().out
+    assert '"f3": 0.0004634912,' in raw_ba
+    assert '"f3_str": "0.0004634912000000000001"' in raw_ba
+
+    e6_variants = (
+        ("e6_orig", raw_ba, "QUALIFIED", 3),
+        (
+            "e6_longerNumber",
+            raw_ba.replace('"f3": 0.0004634912,', '"f3": 0.000463491200000000000000,'),
+            "QUALIFIED",
+            3,
+        ),
+        (
+            "e6_restore",
+            raw_ba.replace('"f3": 0.0004634912,', '"f3": 0.0004634912000000000001,'),
+            "QUALIFIED",
+            3,
+        ),
+        (
+            "e6_shortString",
+            raw_ba.replace('"f3": 0.0004634912,', '"f3": 0.0004634912000000000001,').replace(
+                '"f3_str": "0.0004634912000000000001"',
+                '"f3_str": "0.0004634912000000000000"',
+            ),
+            "DIAGNOSTIC",
+            None,
+        ),
+    )
+    for tag, txt, exp_status, exp_u in e6_variants:
+        gp = tmp_path / f"{tag}.json"
+        gp.write_text(txt, encoding="utf-8")
+        rec = clearance_evidence.extract_clearance_from_solver(
+            clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+            nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=dp_base,
+            cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+            gci_report_path=gp, revision="Rev B", qualified=True,
+        )
+        assert rec["status"] == exp_status, f"E6 {tag}: expected {exp_status}, got {rec}"
+        if exp_u is not None:
+            assert rec["u_num_um"] == exp_u, f"E6 {tag}: expected u_num_um={exp_u}, got {rec}"
+
+    # --- R5-10 (E1): symmetric non-uniform Celik residual for both r32 < r21 (3.8) and r32 > r21 (4.2) ---
+    for tag, h3_s, f2_s, f3_s, exp_u in (
+        ("e1_less", "3.8", "0.0004789755", "0.0004552967", 2),
+        ("e1_more", "4.2", "0.0004794712", "0.0004571016", 3),
+    ):
+        rc_e1 = gci.main([
+            "1", "0.0004843912", "2", f2_s, h3_s, f3_s,
+            "--formal-order", "2", "--json", "--canonical-status",
+            "--mode", "cryo", "--revision", "Rev B", "--cad-sha256", cad,
+        ])
+        assert rc_e1 == 0, f"E1 {tag}: gci rc={rc_e1}"
+        gp_e1 = tmp_path / f"{tag}.json"
+        gp_e1.write_text(capsys.readouterr().out, encoding="utf-8")
+        rec_e1 = clearance_evidence.extract_clearance_from_solver(
+            clearance_id="c1", mode="cryo", group_a=["Shield_S1"], group_b=["Vacuum_Vessel"],
+            nset_a="SHIELD_OUTER", nset_b="VESSEL_INNER", solver_path=dp_base,
+            cad_sha256=cad, unit_system="SI-m", closure_mode="directional", axis="x",
+            gci_report_path=gp_e1, revision="Rev B", qualified=True,
+        )
+        assert rec_e1["status"] == "QUALIFIED" and rec_e1["u_num_um"] == exp_u, f"E1 {tag}: {rec_e1}"
+
+    # --- R5-09 (§8.2 / §9.3): literal '*' and '?' remain allowed in CalculiX NSET names ---
+    sn_wild = clearance_evidence._validate_source_nsets({
+        "nset_a": "SHIELD*OUTER",
+        "nset_b": "VESSEL?INNER",
+        "method": "directional",
+        "direction": "+x",
+    })
+    assert sn_wild == {
+        "nset_a": "SHIELD*OUTER",
+        "nset_b": "VESSEL?INNER",
+        "method": "directional",
+        "direction": "+x",
+    }
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))

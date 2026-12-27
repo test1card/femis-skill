@@ -515,8 +515,17 @@ def _resolve_primary_analysis_kind(kinds: list[str]) -> str:
     return "unknown"
 
 
-def _iter_ccx_inp_lines(inp_path: Path, _seen: set[Path] | None = None):
-    """Stream CalculiX .inp lines expanding *INCLUDE safely (ignoring ** comments)."""
+def _iter_ccx_inp_lines(
+    inp_path: Path,
+    _seen: set[Path] | None = None,
+    *,
+    strict_includes: bool = False,
+):
+    """Stream CalculiX .inp lines expanding *INCLUDE safely (ignoring ** comments).
+
+    R5-01 (§9.2): strips internal spaces/tabs on unquoted INPUT= filenames (matching ccx 1:1),
+    and raises FileNotFoundError when strict_includes=True if any *INCLUDE target is missing.
+    """
     resolved = inp_path.resolve()
     if _seen is None:
         _seen = set()
@@ -532,15 +541,36 @@ def _iter_ccx_inp_lines(inp_path: Path, _seen: set[Path] | None = None):
                 if s.startswith("*"):
                     kw_compact = re.sub(r"[ \t]+", "", s.split(",", 1)[0]).upper()
                     if kw_compact == "*INCLUDE":
+                        found_input = False
                         for p in s.split(",")[1:]:
                             if "=" in p:
                                 pk, pv = p.split("=", 1)
                                 if re.sub(r"[ \t]+", "", pk).upper() == "INPUT":
-                                    inc_name = pv.strip().strip('"').strip("'")
+                                    found_input = True
+                                    raw_v = pv.strip()
+                                    if len(raw_v) >= 2 and raw_v[0] == raw_v[-1] and raw_v[0] in ('"', "'"):
+                                        inc_name = raw_v[1:-1]
+                                    else:
+                                        inc_name = re.sub(r"[ \t]+", "", raw_v)
+                                    if not inc_name:
+                                        if strict_includes:
+                                            raise ValueError(
+                                                f"Empty *INCLUDE INPUT= filename in {resolved.name}: {s!r}"
+                                            )
+                                        break
                                     inc_path = (resolved.parent / inc_name).resolve()
                                     if inc_path.is_file():
-                                        yield from _iter_ccx_inp_lines(inc_path, _seen)
+                                        yield from _iter_ccx_inp_lines(
+                                            inc_path, _seen, strict_includes=strict_includes
+                                        )
+                                    elif strict_includes:
+                                        raise FileNotFoundError(
+                                            f"CalculiX *INCLUDE target not found: {inc_name!r} "
+                                            f"(referenced from {resolved.name})"
+                                        )
                                     break
+                        if strict_includes and not found_input:
+                            raise ValueError(f"Malformed *INCLUDE without INPUT= in {resolved.name}: {s!r}")
                         continue
                 yield s
     finally:
