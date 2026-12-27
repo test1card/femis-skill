@@ -13,6 +13,7 @@ Run `python scripts/extract_solver.py` for a self-test.
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
 import math
@@ -20,6 +21,7 @@ import os
 import re
 import sys
 import tempfile
+from collections.abc import Sequence
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -121,7 +123,7 @@ _MAPDL_MASS_RE = re.compile(r"^\s*TOTAL\s+MASS\s*=\s*(\S+)", re.IGNORECASE)
 _MAPDL_WARN_RE = re.compile(r"NUMBER\s+OF\s+WARNING\s+MESSAGES\s+ENCOUNTERED\s*=\s*(\d+)", re.IGNORECASE)
 _MAPDL_ERR_RE = re.compile(r"NUMBER\s+OF\s+ERROR\s+MESSAGES\s+ENCOUNTERED\s*=\s*(\d+)", re.IGNORECASE)
 _MAPDL_FSUM_GET_RE = re.compile(
-    r"^\s*\*GET\s+\S+\s+FROM\s+FSUM\s+ITEM=ITEM\s+(FX|FY|FZ|HEAT)\s+VALUE=\s*(\S+)",
+    r"^\s*\*GET\s+(\S+)\s+FROM\s+FSUM\s+ITEM=ITEM\s+(FX|FY|FZ|HEAT)\s+VALUE=\s*(\S+)",
     re.IGNORECASE,
 )
 _MAPDL_FREQ_GET_RE = re.compile(
@@ -306,18 +308,27 @@ def _analyze_heat_flows_by_step(
         ports: list[dict[str, Any]] = []
         for r in recs:
             sname = str(r.get("set", ""))
-            key_set = sname or "<unnamed>"
+            param_name = r.get("param")
+            # For MAPDL FSUM records with distinct *GET parameter names in the same step,
+            # identify uniqueness by param; identical/unnamed FSUMs remain duplicate_sets!
+            if sname == "FSUM" and isinstance(param_name, str) and param_name.strip():
+                key_set = f"FSUM:{param_name.strip()}"
+            else:
+                key_set = sname or "<unnamed>"
             if key_set in seen_sets:
                 if key_set not in dup_sets:
                     dup_sets.append(key_set)
             seen_sets.add(key_set)
             if sname and sname != "FSUM":
                 all_named_sets.add(sname)
-            ports.append({
+            port_rec: dict[str, Any] = {
                 "set": sname,
                 "heat_flow": float(r["heat_flow"]),
                 "line": r.get("line"),
-            })
+            }
+            if isinstance(param_name, str) and param_name.strip():
+                port_rec["param"] = param_name.strip()
+            ports.append(port_rec)
         if dup_sets:
             mismatch = True
             diagnostics.append(
@@ -1089,6 +1100,14 @@ def extract_ccx(
 
     heat_by_step, heat_time_mismatch, heat_time_diags, final_heat_idx = _analyze_heat_flows_by_step(heat_flows)
 
+    input_files: list[dict[str, str]] = [
+        {"role": "primary_output", "path": str(dat_path), "sha256": dat_sha}
+    ]
+    for role in ("inp", "sta", "log"):
+        sib = siblings.get(role)
+        if isinstance(sib, dict) and sib.get("path") and sib.get("sha256"):
+            input_files.append({"role": role, "path": str(sib["path"]), "sha256": str(sib["sha256"])})
+
     return {
         "schema": SCHEMA_VERSION,
         "solver": "CalculiX",
@@ -1098,6 +1117,7 @@ def extract_ccx(
             "path": str(dat_path),
             "sha256": dat_sha,
         },
+        "input_files": input_files,
         "siblings": siblings,
         "model": {
             "nodes": siblings.get("inp", {}).get("nodes"),
@@ -1153,7 +1173,7 @@ def extract_mapdl(out_path: Path, *, include_siblings: bool = True) -> dict[str,
     element_types: dict[str, int] = {}
 
     mass_records: list[dict[str, Any]] = []
-    fsum_buf: dict[str, tuple[float, int]] = {}
+    fsum_buf: dict[str, tuple[float, int, str]] = {}
     reactions: list[dict[str, Any]] = []
     heat_flows: list[dict[str, Any]] = []
     modes_by_num: dict[int, dict[str, Any]] = {}
@@ -1195,14 +1215,14 @@ def extract_mapdl(out_path: Path, *, include_siblings: bool = True) -> dict[str,
                 "time_key": cur_time_key,
             }
         if "HEAT" in fsum_buf:
-            val, ln = fsum_buf["HEAT"]
-            rec: dict[str, Any] = {"set": "FSUM", "heat_flow": val, "line": ln}
+            val, ln, pname = fsum_buf["HEAT"]
+            rec: dict[str, Any] = {"set": "FSUM", "param": pname, "heat_flow": val, "line": ln}
             rec.update(step_meta)
             heat_flows.append(rec)
         if any(k in fsum_buf for k in ("FX", "FY", "FZ")):
-            fx, lnx = fsum_buf.get("FX", (0.0, 0))
-            fy, lny = fsum_buf.get("FY", (0.0, 0))
-            fz, lnz = fsum_buf.get("FZ", (0.0, 0))
+            fx, lnx, _ = fsum_buf.get("FX", (0.0, 0, ""))
+            fy, lny, _ = fsum_buf.get("FY", (0.0, 0, ""))
+            fz, lnz, _ = fsum_buf.get("FZ", (0.0, 0, ""))
             ln = min(x for x in (lnx, lny, lnz) if x > 0)
             mag = math.hypot(fx, fy, fz)
             if not math.isfinite(mag):
@@ -1333,17 +1353,18 @@ def extract_mapdl(out_path: Path, *, include_siblings: bool = True) -> dict[str,
 
             m_fsum = _MAPDL_FSUM_GET_RE.match(raw)
             if m_fsum:
-                comp = m_fsum.group(1).upper()
-                val = _try_parse_finite_float(m_fsum.group(2))
+                param_name = m_fsum.group(1)
+                comp = m_fsum.group(2).upper()
+                val = _try_parse_finite_float(m_fsum.group(3))
                 if val is None:
                     parse_errors += 1
                     parse_diagnostics.append(
-                        f"Malformed/non-finite MAPDL FSUM {comp} value at line {lineno}: {m_fsum.group(2)!r}."
+                        f"Malformed/non-finite MAPDL FSUM {comp} value at line {lineno}: {m_fsum.group(3)!r}."
                     )
                 else:
                     if comp in fsum_buf:
                         flush_fsum()
-                    fsum_buf[comp] = (val, lineno)
+                    fsum_buf[comp] = (val, lineno, param_name)
                 continue
 
             # X2: strip inline APDL comments starting with '!' BEFORE scanning any command or banner.
@@ -1480,9 +1501,26 @@ def extract_mapdl(out_path: Path, *, include_siblings: bool = True) -> dict[str,
     flush_fsum()
 
     siblings: dict[str, Any] = {}
+    err_file_ambiguous = False
+    err_file_candidates: list[str] = []
     if include_siblings:
-        err_path = out_path.with_suffix(".err")
-        if err_path.is_file():
+        stem_err = out_path.with_suffix(".err")
+        err_path: Path | None = None
+        err_resolution: str | None = None
+        if stem_err.is_file():
+            err_path = stem_err
+            err_resolution = "stem_match"
+        else:
+            dir_errs = sorted(p for p in out_path.parent.glob("*.err") if p.is_file())
+            if len(dir_errs) == 1 and dir_errs[0].name == "file.err":
+                err_path = dir_errs[0]
+                err_resolution = "mapdl_default_file_err"
+            elif dir_errs:
+                # Shared directory with multiple or foreign .err files: NEVER grab an arbitrary .err!
+                err_file_ambiguous = True
+                err_file_candidates = [p.name for p in dir_errs]
+
+        if err_path is not None:
             err_warns = 0
             err_errs = 0
             err_shape = 0
@@ -1497,6 +1535,7 @@ def extract_mapdl(out_path: Path, *, include_siblings: bool = True) -> dict[str,
             siblings["err"] = {
                 "path": str(err_path),
                 "sha256": sha256_file(err_path),
+                "resolution": err_resolution,
                 "warnings": err_warns,
                 "errors": err_errs,
                 "shape_warnings": err_shape,
@@ -1568,6 +1607,16 @@ def extract_mapdl(out_path: Path, *, include_siblings: bool = True) -> dict[str,
     else:
         analysis_kind = _resolve_primary_analysis_kind(mapdl_kinds)
 
+    input_files: list[dict[str, str]] = [
+        {"role": "primary_output", "path": str(out_path), "sha256": out_sha}
+    ]
+    if "err" in siblings:
+        input_files.append({
+            "role": "err",
+            "path": str(siblings["err"]["path"]),
+            "sha256": str(siblings["err"]["sha256"]),
+        })
+
     return {
         "schema": SCHEMA_VERSION,
         "solver": "Ansys MAPDL",
@@ -1580,6 +1629,7 @@ def extract_mapdl(out_path: Path, *, include_siblings: bool = True) -> dict[str,
             "path": str(out_path),
             "sha256": out_sha,
         },
+        "input_files": input_files,
         "siblings": siblings,
         "model": {
             "nodes": nodes,
@@ -1597,6 +1647,8 @@ def extract_mapdl(out_path: Path, *, include_siblings: bool = True) -> dict[str,
             "parse_diagnostics": parse_diagnostics,
             "out_errors": errors_reported,
             "err_file_errors": err_file_errors,
+            "err_file_ambiguous": err_file_ambiguous,
+            "err_file_candidates": err_file_candidates,
             "journal_conflict": journal_conflict,
             "warnings": warn_count,
             "shape_warnings": shape_warnings,
@@ -1633,6 +1685,226 @@ def _convert_quantity(value: float, kind: str, unit_system: str | None, temp_uni
     return float(value) * scale, unit
 
 
+def _normalize_expected_ports(expected_ports: Sequence[str] | str | None) -> list[str] | None:
+    """Validate and normalize an explicit expected heat-port list (order-insensitive matching)."""
+    if expected_ports is None:
+        return None
+    if isinstance(expected_ports, str):
+        raw_items = [p.strip() for p in expected_ports.split(",")]
+    elif isinstance(expected_ports, Sequence) and not isinstance(expected_ports, (bytes, bytearray)):
+        raw_items = []
+        for item in expected_ports:
+            if not isinstance(item, str):
+                raise ValueError(f"expected_ports entries must be strings; got {item!r}")
+            for piece in item.split(","):
+                raw_items.append(piece.strip())
+    else:
+        raise ValueError("expected_ports must be a string, sequence of strings, or None")
+    if not raw_items or any(not p for p in raw_items):
+        raise ValueError(f"expected_ports must contain non-empty port names; got {expected_ports!r}")
+    if len(set(raw_items)) != len(raw_items):
+        raise ValueError(f"Duplicate port name(s) in expected_ports: {raw_items!r}")
+    return raw_items
+
+
+def _parse_temp_table_csv(
+    csv_path: Path,
+    *,
+    expected_nodes: int | None = None,
+    temp_unit: str = "K",
+) -> dict[str, Any]:
+    """Validate an external nodal temperature CSV (1-col raw MAPDL *VWRITE or 2-col node_id,temp).
+
+    Fail-closed on missing/empty file, blank/NaN/Inf entries, non-positive/duplicate node IDs,
+    or node-count/index mismatch against the extracted solver model node count.
+    """
+    p = Path(csv_path)
+    if not p.is_file():
+        raise FileNotFoundError(f"Temperature table CSV not found: {p}")
+    if temp_unit not in ("K", "degC"):
+        raise ValueError(f"temp_unit must be 'K' or 'degC'; got {temp_unit!r}")
+
+    t_min: float | None = None
+    t_max: float | None = None
+    row_count = 0
+    fmt: str | None = None
+    seen_node_ids: set[int] = set()
+    max_node_id = 0
+    min_node_id: int | None = None
+    first_data_line = 0
+
+    with p.open("r", encoding="utf-8", errors="replace", newline="") as fh:
+        reader = csv.reader(fh)
+        for lineno, row in enumerate(reader, 1):
+            if not row:
+                raise ValueError(f"Empty blank row in temperature CSV {p.name}:{lineno}")
+            cells = [c.strip() for c in row]
+            if any(c == "" for c in cells):
+                raise ValueError(f"Empty cell in temperature CSV {p.name}:{lineno}: {row!r}")
+            if len(cells) not in (1, 2):
+                raise ValueError(
+                    f"Temperature CSV {p.name}:{lineno} must have 1 column (temp) or 2 columns (node_id,temp); "
+                    f"got {len(cells)} columns: {row!r}"
+                )
+            # Optional header row on line 1 ONLY (strictly text header, never masking NaN/Inf!)
+            if lineno == 1:
+                if len(cells) == 1 and _try_parse_finite_float(cells[0]) is None and not _NONFINITE_TOK_RE.fullmatch(cells[0]):
+                    if re.fullmatch(r"[A-Za-z][A-Za-z0-9_ ()/-]*", cells[0]):
+                        fmt = "single_col_vwrite"
+                        continue
+                elif len(cells) == 2 and not cells[0].isdigit() and _try_parse_finite_float(cells[1]) is None and not _NONFINITE_TOK_RE.fullmatch(cells[1]):
+                    if re.fullmatch(r"[A-Za-z][A-Za-z0-9_ ()/-]*", cells[0]) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_ ()/-]*", cells[1]):
+                        fmt = "node_id_temp_csv"
+                        continue
+
+            cur_fmt = "single_col_vwrite" if len(cells) == 1 else "node_id_temp_csv"
+            if fmt is None:
+                fmt = cur_fmt
+            elif fmt != cur_fmt:
+                raise ValueError(
+                    f"Inconsistent column count in temperature CSV {p.name}:{lineno} (expected {fmt}, got {len(cells)} cols)"
+                )
+
+            if cur_fmt == "single_col_vwrite":
+                tv = _try_parse_finite_float(cells[0])
+                if tv is None:
+                    raise ValueError(
+                        f"Malformed or non-finite temperature token in {p.name}:{lineno}: {cells[0]!r}"
+                    )
+                nid = row_count + 1
+            else:
+                if not re.fullmatch(r"\+?[0-9]+", cells[0]):
+                    raise ValueError(f"Invalid node_id in {p.name}:{lineno}: {cells[0]!r}")
+                nid = int(cells[0])
+                if nid <= 0:
+                    raise ValueError(f"Non-positive node_id {nid} in {p.name}:{lineno}")
+                if nid in seen_node_ids:
+                    raise ValueError(f"Duplicate node_id {nid} in {p.name}:{lineno}")
+                seen_node_ids.add(nid)
+                tv = _try_parse_finite_float(cells[1])
+                if tv is None:
+                    raise ValueError(
+                        f"Malformed or non-finite temperature token in {p.name}:{lineno}: {cells[1]!r}"
+                    )
+
+            if first_data_line == 0:
+                first_data_line = lineno
+            row_count += 1
+            if nid > max_node_id:
+                max_node_id = nid
+            if min_node_id is None or nid < min_node_id:
+                min_node_id = nid
+            t_min = tv if t_min is None else min(t_min, tv)
+            t_max = tv if t_max is None else max(t_max, tv)
+
+    if row_count == 0 or t_min is None or t_max is None:
+        raise ValueError(f"Temperature CSV {p.name} contains no numeric data rows")
+
+    if expected_nodes is not None:
+        if row_count != expected_nodes:
+            raise ValueError(
+                f"Temperature CSV {p.name} row count ({row_count}) does not match solver model node count ({expected_nodes})"
+            )
+        if fmt == "node_id_temp_csv" and max_node_id > expected_nodes:
+            raise ValueError(
+                f"Temperature CSV {p.name} max node_id ({max_node_id}) exceeds solver model node count ({expected_nodes})"
+            )
+
+    return {
+        "path": str(p),
+        "sha256": sha256_file(p),
+        "format": fmt,
+        "rows": row_count,
+        "min_node_id": min_node_id,
+        "max_node_id": max_node_id,
+        "min": t_min,
+        "max": t_max,
+        "unit": temp_unit,
+        "first_data_line": first_data_line,
+    }
+
+
+def _evaluate_heat_channel_completeness(
+    evidence: dict[str, Any],
+    expected_ports: list[str] | None,
+) -> tuple[str | None, bool | None, list[str], list[str]]:
+    """Determine `(scope, balance_complete, observed_ports, diagnostics)` for the final heat snapshot (§4.1).
+
+    - Single/unnamed MAPDL `FSUM` without matching `expected_ports` -> `scope="local_observation"`,
+      `balance_complete=False` (NEVER promoted to global `heat_flow_net` aggregate!).
+    - Explicit `expected_ports` -> requires exact order-insensitive 1:1 match (including the
+      legitimate single-port case `--expected-ports PLUG` for a single FSUM!).
+    """
+    res = evidence["results"]
+    diag = evidence["diagnostics"]
+    groups = res.get("heat_balance_by_step", [])
+    final_idx = res.get("final_heat_group_index")
+    if not groups:
+        if expected_ports is not None:
+            return (
+                "local_observation",
+                False,
+                [],
+                [f"Expected heat ports {expected_ports} but no heat-flow records were extracted."],
+            )
+        return None, None, [], []
+
+    fg = groups[final_idx] if (final_idx is not None and 0 <= final_idx < len(groups)) else groups[-1]
+    ports = fg.get("ports", [])
+    is_fsum_only = bool(ports) and all(p.get("set") == "FSUM" for p in ports)
+    raw_obs = [
+        (str(p["param"]) if (p.get("set") == "FSUM" and p.get("param")) else str(p.get("set") or "<unnamed>"))
+        for p in ports
+    ]
+    comp_diags: list[str] = []
+
+    if diag.get("heat_time_mismatch"):
+        comp_diags.append("heat_time_mismatch prevents a complete aggregate heat balance.")
+        return "local_observation", False, raw_obs, comp_diags
+
+    if fg.get("duplicate_sets"):
+        comp_diags.append(f"Duplicate heat port(s) {fg['duplicate_sets']} in final snapshot.")
+        return "local_observation", False, raw_obs, comp_diags
+
+    if is_fsum_only:
+        if len(raw_obs) != len(set(raw_obs)):
+            comp_diags.append(f"Duplicate/ambiguous MAPDL FSUM observation(s) {raw_obs} in final snapshot.")
+            return "local_observation", False, raw_obs, comp_diags
+        if expected_ports is None:
+            comp_diags.append(
+                f"Unnamed MAPDL FSUM observation {raw_obs} without --expected-ports declaration: "
+                "classified as local_observation (balance_complete=false)."
+            )
+            return "local_observation", False, raw_obs, comp_diags
+        if len(expected_ports) == 1 and len(ports) == 1:
+            # Legitimate single-port MAPDL case attested explicitly via --expected-ports <PORT>.
+            return "aggregate_balance", True, list(expected_ports), []
+        if len(ports) == len(expected_ports) and set(raw_obs) == set(expected_ports):
+            return "aggregate_balance", True, raw_obs, []
+        missing = sorted(set(expected_ports) - set(raw_obs))
+        extra = sorted(set(raw_obs) - set(expected_ports))
+        comp_diags.append(
+            f"MAPDL FSUM channel mismatch: observed {raw_obs} vs expected_ports {expected_ports} "
+            f"(missing={missing}, extra={extra})."
+        )
+        return "local_observation", False, raw_obs, comp_diags
+
+    # Named sets (e.g. CalculiX RFL sets or mixed named ports)
+    named_obs = [str(p.get("set") or "<unnamed>") for p in ports]
+    if expected_ports is not None:
+        if len(named_obs) == len(expected_ports) and set(named_obs) == set(expected_ports):
+            return "aggregate_balance", True, named_obs, []
+        missing = sorted(set(expected_ports) - set(named_obs))
+        extra = sorted(set(named_obs) - set(expected_ports))
+        comp_diags.append(
+            f"Heat-port channel mismatch: observed {named_obs} vs expected_ports {expected_ports} "
+            f"(missing={missing}, extra={extra})."
+        )
+        return "local_observation", False, named_obs, comp_diags
+
+    return "aggregate_balance", True, named_obs, []
+
+
 def _make_quantity(
     *,
     quantity_id: str,
@@ -1652,8 +1924,11 @@ def _make_quantity(
     cad_sha256: str | None,
     mesh_sha256: str | None,
     sensitivity_margin_note: str | None = None,
+    scope: str | None = None,
+    balance_complete: bool | None = None,
+    expected_ports: list[str] | None = None,
 ) -> dict[str, Any]:
-    return {
+    rec: dict[str, Any] = {
         "schema": QUANTITY_SCHEMA_VERSION,
         "quantity_id": quantity_id,
         "physical_meaning": physical_meaning,
@@ -1681,6 +1956,13 @@ def _make_quantity(
         "provenance": "computed_solver",
         "status": "DIAGNOSTIC",
     }
+    if scope is not None:
+        rec["scope"] = scope
+    if balance_complete is not None:
+        rec["balance_complete"] = balance_complete
+    if expected_ports is not None:
+        rec["expected_ports"] = list(expected_ports)
+    return rec
 
 
 def _unique_qid(base_id: str, used: set[str]) -> str:
@@ -1703,6 +1985,7 @@ def build_quantities(
     purpose: str = "absolute_accuracy",
     unit_system: str | None = None,
     temp_unit: str = "K",
+    expected_ports: Sequence[str] | str | None = None,
 ) -> list[dict[str, Any]]:
     """Build standardized `femis.quantity.v1` records directly from extracted solver evidence."""
     if purpose not in ("comparison", "absolute_accuracy"):
@@ -1714,6 +1997,11 @@ def build_quantities(
     if temp_unit not in ("K", "degC"):
         raise ValueError(f"temp_unit must be 'K' or 'degC'; got {temp_unit!r}")
     cad_hex = units_check.validate_sha256(cad_sha256, "cad_sha256", allow_none=True)
+    exp_ports_norm = _normalize_expected_ports(expected_ports)
+    if exp_ports_norm is None:
+        ctx_ep = evidence.get("context", {}).get("expected_ports")
+        if ctx_ep is not None:
+            exp_ports_norm = _normalize_expected_ports(ctx_ep)
 
     solver = str(evidence["solver"])
     is_ccx = solver == "CalculiX"
@@ -1801,20 +2089,38 @@ def build_quantities(
                 mesh_sha256=mesh_sha,
             ))
 
-    # 2. Final-step net heat flow (authoritative final snapshot matching audit_evidence!)
+    # 2. Final-step heat flow: strictly distinguish `local_observation` (e.g. single unnamed MAPDL FSUM
+    #    without matching `--expected-ports`) from `aggregate_balance` (`heat_flow_net`).
     heat_groups = res.get("heat_balance_by_step", [])
     final_idx = res.get("final_heat_group_index")
     if heat_groups:
         fg = heat_groups[final_idx] if (final_idx is not None and 0 <= final_idx < len(heat_groups)) else heat_groups[-1]
         heat_method = "ccx_node_print_rfl_totals" if is_ccx else "mapdl_fsum_heat"
-        port_sets = [p["set"] for p in fg["ports"] if p["set"]]
-        loc = (
-            f"set:{port_sets[0]}"
-            if len(port_sets) == 1
-            else (f"sets:{'+'.join(port_sets)}" if port_sets else "global:heat_ports")
+        h_scope, h_complete, _, h_comp_diags = _evaluate_heat_channel_completeness(evidence, exp_ports_norm)
+        is_fsum_only = bool(fg["ports"]) and all(p.get("set") == "FSUM" for p in fg["ports"])
+        all_notes = list(diag.get("heat_time_diagnostics", [])) + list(h_comp_diags)
+        heat_note = "; ".join(all_notes) or None
+
+        emit_aggregate_net = (
+            h_scope == "aggregate_balance" and h_complete is True
+        ) or (
+            # Preserve backward compatibility for CalculiX named sets when expected_ports is not declared
+            # (still tagged scope='local_observation', balance_complete=False on heat_time_mismatch!).
+            (not is_fsum_only) and (exp_ports_norm is None)
         )
-        heat_note = "; ".join(diag.get("heat_time_diagnostics", [])) or None
-        if fg["net_heat_flow"] is not None:
+
+        if emit_aggregate_net and fg["net_heat_flow"] is not None:
+            if is_fsum_only and exp_ports_norm is not None and len(exp_ports_norm) == 1:
+                loc = f"set:{exp_ports_norm[0]}"
+            elif is_fsum_only and exp_ports_norm is not None:
+                loc = f"sets:{'+'.join(p.get('param') or 'FSUM' for p in fg['ports'])}"
+            else:
+                port_sets = [p["set"] for p in fg["ports"] if p["set"]]
+                loc = (
+                    f"set:{port_sets[0]}"
+                    if len(port_sets) == 1
+                    else (f"sets:{'+'.join(port_sets)}" if port_sets else "global:heat_ports")
+                )
             val_q, u_q = _convert_quantity(fg["net_heat_flow"], "heat", unit_system, temp_unit)
             if math.isfinite(val_q):
                 quantities.append(_make_quantity(
@@ -1835,18 +2141,51 @@ def build_quantities(
                     cad_sha256=cad_hex,
                     mesh_sha256=mesh_sha,
                     sensitivity_margin_note=heat_note,
+                    scope=h_scope,
+                    balance_complete=h_complete,
+                    expected_ports=exp_ports_norm,
                 ))
-        if len(fg["ports"]) > 1:
+        elif not emit_aggregate_net:
+            # Local observation(s) ONLY — never emit a deceptive global `heat_flow_net`!
             for p in fg["ports"]:
-                if p["set"] and p["set"] != "FSUM":
+                label_id = str(p.get("param") or p.get("set") or "FSUM")
+                pv, pu = _convert_quantity(p["heat_flow"], "heat", unit_system, temp_unit)
+                if math.isfinite(pv):
+                    quantities.append(_make_quantity(
+                        quantity_id=_unique_qid(f"heat_flow_obs_{label_id}", used_qids),
+                        physical_meaning=f"Local heat-flow observation on {label_id} (boundary completeness not attested)",
+                        value=pv,
+                        unit=pu,
+                        location=f"fsum:{label_id}" if p.get("set") == "FSUM" else f"set:{label_id}",
+                        mode=mode,
+                        step=fg["step"],
+                        increment=fg["increment"],
+                        time=fg["time"],
+                        method=heat_method,
+                        purpose=purpose,
+                        source_name=source_name,
+                        line=p["line"],
+                        source_sha256=source_sha,
+                        cad_sha256=cad_hex,
+                        mesh_sha256=mesh_sha,
+                        sensitivity_margin_note=heat_note,
+                        scope="local_observation",
+                        balance_complete=False,
+                        expected_ports=exp_ports_norm,
+                    ))
+
+        if emit_aggregate_net and len(fg["ports"]) > 1:
+            for p in fg["ports"]:
+                port_label = (p.get("param") if p.get("set") == "FSUM" else p.get("set")) or ""
+                if port_label and port_label != "FSUM":
                     pv, pu = _convert_quantity(p["heat_flow"], "heat", unit_system, temp_unit)
                     if math.isfinite(pv):
                         quantities.append(_make_quantity(
-                            quantity_id=_unique_qid(f"heat_flow_{p['set']}", used_qids),
-                            physical_meaning=f"Boundary reaction heat flow on set {p['set']}",
+                            quantity_id=_unique_qid(f"heat_flow_{port_label}", used_qids),
+                            physical_meaning=f"Boundary reaction heat flow on set {port_label}",
                             value=pv,
                             unit=pu,
-                            location=f"set:{p['set']}",
+                            location=f"set:{port_label}",
                             mode=mode,
                             step=fg["step"],
                             increment=fg["increment"],
@@ -1859,6 +2198,8 @@ def build_quantities(
                             cad_sha256=cad_hex,
                             mesh_sha256=mesh_sha,
                             sensitivity_margin_note=heat_note,
+                            scope="local_observation",
+                            balance_complete=h_complete,
                         ))
 
     # 3. First natural modal frequency (strictly select mode index 1 when present; never mislabel mode 2 as mode_1_hz)
@@ -1939,7 +2280,7 @@ def build_quantities(
             mesh_sha256=mesh_sha,
         ))
 
-    # 6. Temperature bounds (temp_min, temp_max)
+    # 6. Temperature bounds (temp_min, temp_max — from solver stdout or validated --temp-table-csv)
     tb = res.get("temperature_bounds")
     if tb and tb.get("min") is not None and tb.get("max") is not None:
         blocks = tb.get("blocks", [])
@@ -1952,6 +2293,14 @@ def build_quantities(
             (b for b in blocks if b.get("max") is not None),
             key=lambda b: b["max"],
             default=None,
+        )
+        from_csv = tb.get("source") == "temp_table_csv"
+        t_src_name = Path(tb["csv_path"]).name if (from_csv and tb.get("csv_path")) else source_name
+        t_src_sha = str(tb["csv_sha256"]) if (from_csv and tb.get("csv_sha256")) else source_sha
+        t_method = (
+            "external_temp_table_csv"
+            if from_csv
+            else ("ccx_node_print_nt" if is_ccx else "mapdl_nodal_temp")
         )
         for qid, label, raw_t, blk in (
             ("temp_min", "Minimum nodal temperature", tb["min"], min_blk),
@@ -1969,11 +2318,11 @@ def build_quantities(
                 step=blk.get("step") if blk else None,
                 increment=blk.get("increment") if blk else None,
                 time=blk.get("time") if blk else None,
-                method="ccx_node_print_nt" if is_ccx else "mapdl_nodal_temp",
+                method=t_method,
                 purpose=purpose,
-                source_name=source_name,
+                source_name=t_src_name,
                 line=blk.get("line") if blk else None,
-                source_sha256=source_sha,
+                source_sha256=t_src_sha,
                 cad_sha256=cad_hex,
                 mesh_sha256=mesh_sha,
             ))
@@ -2098,22 +2447,28 @@ def qualify_quantity(
         qid_raw = str(out.get("quantity_id") or "")
         qid_norm = qid_raw.strip().lower()
 
+        # Block qualifying an incomplete or local_observation heat_flow_net as a global balance (§4.1).
+        if qid_norm == "heat_flow_net" and (
+            out.get("scope") == "local_observation" or out.get("balance_complete") is False
+        ):
+            blockers.append("incomplete or local_observation heat_flow cannot qualify as global heat_flow_net")
+
         # Step 1: Match structured FEMis prefix families FIRST so arbitrary node-set names
         # (e.g. set:N, set:TEMP, set:COLD_MASS in heat_flow_<SET> or reaction_fz_<SET>)
         # are NEVER mistaken for unit suffixes or conflicting physical dimensions.
         structured_dim: tuple[str, tuple[str, ...]] | None = None
         if re.fullmatch(r"reaction_(?:fx|fy|fz|mag)_.+", qid_norm):
-            structured_dim = ("force", ("N", "mN"))
+            structured_dim = ("force", units_check.units_for_dimension("force"))
         elif re.fullmatch(r"heat_flow_.+", qid_norm):
-            structured_dim = ("heat_flow", ("W", "mW"))
+            structured_dim = ("power", units_check.units_for_dimension("power"))
         elif re.fullmatch(r"buckling_factor_\d+", qid_norm):
-            structured_dim = ("buckling_factor", ("dimensionless",))
+            structured_dim = ("dimensionless", units_check.units_for_dimension("dimensionless"))
         elif re.fullmatch(r"mode_\d+(?:_m?hz)?", qid_norm):
-            structured_dim = ("frequency", ("Hz", "mHz"))
+            structured_dim = ("frequency", units_check.units_for_dimension("frequency"))
         elif qid_norm == "total_mass":
-            structured_dim = ("mass", ("kg", "g"))
+            structured_dim = ("mass", units_check.units_for_dimension("mass"))
         elif qid_norm in ("temp_min", "temp_max"):
-            structured_dim = ("temperature", ("K", "degC"))
+            structured_dim = ("temperature_abs", units_check.units_for_dimension("temperature_abs"))
 
         if structured_dim is not None:
             dim_name, allowed_u = structured_dim
@@ -2122,78 +2477,19 @@ def qualify_quantity(
                     f"unit {unit!r} incompatible with {dim_name} quantity_id {qid_raw!r} (expected {allowed_u})"
                 )
         else:
-            # Step 2: General/consumer quantity_id (e.g. max_temp_K, temp_max_K, max_disp_um).
+            # Step 2: General/consumer quantity_id validated via shared quantity_catalog.v1.2 (§2).
             # Strip trailing set name from location ("set:<SET>") if present so arbitrary set
             # suffixes cannot pollute dimension detection on custom prefixed IDs either.
             loc_raw = str(out.get("location") or "").strip()
-            qid_for_dim = qid_norm
+            qid_for_dim = qid_raw.strip()
             if loc_raw.lower().startswith("set:"):
-                set_suffix = "_" + loc_raw[4:].strip().lower()
-                if len(set_suffix) > 1 and qid_for_dim.endswith(set_suffix) and len(qid_for_dim) > len(set_suffix):
+                set_suffix = "_" + loc_raw[4:].strip()
+                if len(set_suffix) > 1 and qid_for_dim.lower().endswith(set_suffix.lower()) and len(qid_for_dim) > len(set_suffix):
                     qid_for_dim = qid_for_dim[: -len(set_suffix)]
-
-            tokens = [t for t in re.split(r"[^a-z0-9]+", qid_for_dim) if t]
-            tok_set = set(tokens)
-
-            matched_dims: list[tuple[str, tuple[str, ...]]] = []
-            if tok_set & {"temp", "temperature"}:
-                matched_dims.append(("temperature", ("K", "degC")))
-            if tok_set & {"reaction", "force"}:
-                matched_dims.append(("force", ("N", "mN")))
-            if "heat" in tok_set:
-                matched_dims.append(("heat_flow", ("W", "mW")))
-            if "mass" in tok_set:
-                matched_dims.append(("mass", ("kg", "g")))
-            if tok_set & {"freq", "frequency", "hz", "mhz"}:
-                matched_dims.append(("frequency", ("Hz", "mHz")))
-            if "buckling" in tok_set:
-                matched_dims.append(("buckling_factor", ("dimensionless",)))
-            if tok_set & {"disp", "displacement", "clearance", "gap", "deflection"}:
-                matched_dims.append(("length", ("m", "mm", "um")))
-            if tok_set & {"stress", "mises", "pressure"}:
-                matched_dims.append(("stress", ("Pa", "kPa", "MPa")))
-
-            if len(matched_dims) == 0:
-                blockers.append(
-                    f"unrecognized physical dimension for quantity_id {qid_raw!r}; cannot qualify without known dimension"
-                )
-            elif len(matched_dims) > 1:
-                blockers.append(
-                    f"ambiguous physical dimension {[d[0] for d in matched_dims]} for quantity_id {qid_raw!r}"
-                )
-            else:
-                dim_name, allowed_u = matched_dims[0]
-                if unit not in allowed_u:
-                    blockers.append(
-                        f"unit {unit!r} incompatible with {dim_name} quantity_id {qid_raw!r} (expected {allowed_u})"
-                    )
-
-            # Enforce explicit unit suffix consistency on non-set quantity IDs (e.g. max_temp_K, mode_1_Hz).
-            suffix_dim_map: dict[str, tuple[str, ...]] = {
-                "k": ("K",),
-                "mk": ("K",),
-                "degc": ("degC",),
-                "n": ("N", "mN"),
-                "mn": ("N", "mN"),
-                "w": ("W", "mW"),
-                "mw": ("W", "mW"),
-                "hz": ("Hz", "mHz"),
-                "mhz": ("Hz", "mHz"),
-                "kg": ("kg", "g"),
-                "g": ("kg", "g"),
-                "pa": ("Pa", "kPa", "MPa"),
-                "kpa": ("Pa", "kPa", "MPa"),
-                "mpa": ("Pa", "kPa", "MPa"),
-                "m": ("m", "mm", "um"),
-                "mm": ("m", "mm", "um"),
-                "um": ("m", "mm", "um"),
-            }
-            if len(tokens) >= 2 and tokens[-1] in suffix_dim_map:
-                exp_u = suffix_dim_map[tokens[-1]]
-                if unit not in exp_u:
-                    blockers.append(
-                        f"unit {unit!r} conflicts with explicit unit suffix '_{tokens[-1]}' in quantity_id {qid_raw!r}"
-                    )
+            try:
+                units_check.check_metric_unit(qid_for_dim, unit, require_known_metric=True)
+            except ValueError as exc:
+                blockers.append(str(exc))
 
     try:
         units_check.validate_sha256(out.get("source_sha256"), "source_sha256", allow_none=False)
@@ -2276,6 +2572,8 @@ def extract_solver_evidence(
     purpose: str = "absolute_accuracy",
     unit_system: str | None = None,
     temp_unit: str = "K",
+    expected_ports: Sequence[str] | str | None = None,
+    temp_table_csv: Path | str | None = None,
 ) -> dict[str, Any]:
     if mode is not None:
         if not isinstance(mode, str) or not mode.strip():
@@ -2290,6 +2588,7 @@ def extract_solver_evidence(
     else:
         rev_norm = None
     cad_hex = units_check.validate_sha256(cad_sha256, "cad_sha256", allow_none=True)
+    exp_ports_norm = _normalize_expected_ports(expected_ports)
 
     p = Path(path)
     chosen = detect_solver(p) if solver == "auto" else solver.lower()
@@ -2304,12 +2603,73 @@ def extract_solver_evidence(
     else:
         raise ValueError(f"Unsupported solver '{solver}' (expected 'auto', 'ccx', or 'mapdl')")
 
+    # Optional external nodal temperature table validation (--temp-table-csv, §4.1).
+    if temp_table_csv is not None:
+        csv_info = _parse_temp_table_csv(
+            Path(temp_table_csv),
+            expected_nodes=ev["model"].get("nodes"),
+            temp_unit=temp_unit,
+        )
+        existing_tb = ev["results"].get("temperature_bounds")
+        if existing_tb and existing_tb.get("min") is not None and existing_tb.get("max") is not None:
+            tol_min = 1e-6 * max(1.0, abs(float(existing_tb["min"])))
+            tol_max = 1e-6 * max(1.0, abs(float(existing_tb["max"])))
+            if (
+                abs(csv_info["min"] - float(existing_tb["min"])) > tol_min
+                or abs(csv_info["max"] - float(existing_tb["max"])) > tol_max
+            ):
+                raise ValueError(
+                    f"External --temp-table-csv bounds [{csv_info['min']:g}, {csv_info['max']:g}] "
+                    f"conflict with solver stdout temperature bounds [{existing_tb['min']:g}, {existing_tb['max']:g}]"
+                )
+        ev["siblings"]["temp_table_csv"] = csv_info
+        ev["input_files"].append({
+            "role": "temp_table_csv",
+            "path": csv_info["path"],
+            "sha256": csv_info["sha256"],
+        })
+        ev["results"]["temperature_bounds"] = {
+            "source": "temp_table_csv",
+            "csv_path": csv_info["path"],
+            "csv_sha256": csv_info["sha256"],
+            "rows": csv_info["rows"],
+            "min": csv_info["min"],
+            "max": csv_info["max"],
+            "blocks": [{
+                "set": "TEMP_TABLE_CSV",
+                "min": csv_info["min"],
+                "max": csv_info["max"],
+                "count": csv_info["rows"],
+                "line": csv_info["first_data_line"],
+            }],
+        }
+
+    # Evaluate physical heat-channel completeness and stamp scope/balance_complete across results & diagnostics.
+    h_scope, h_complete, obs_ports, h_comp_diags = _evaluate_heat_channel_completeness(ev, exp_ports_norm)
+    ev["diagnostics"]["heat_balance_scope"] = h_scope
+    ev["diagnostics"]["heat_balance_complete"] = h_complete
+    ev["diagnostics"]["expected_ports"] = exp_ports_norm
+    ev["diagnostics"]["observed_ports"] = obs_ports
+    ev["diagnostics"]["heat_completeness_diagnostics"] = h_comp_diags
+    h_groups = ev["results"].get("heat_balance_by_step", [])
+    final_h_idx = ev["results"].get("final_heat_group_index")
+    for idx, grp in enumerate(h_groups):
+        if idx == final_h_idx:
+            grp["scope"] = h_scope
+            grp["balance_complete"] = h_complete
+        else:
+            is_fsum_g = bool(grp.get("ports")) and all(pp.get("set") == "FSUM" for pp in grp["ports"])
+            grp["scope"] = "local_observation" if (is_fsum_g and exp_ports_norm is None) else "aggregate_balance"
+            grp["balance_complete"] = (not is_fsum_g) if exp_ports_norm is None else None
+
     ev["context"] = {
         "mode": mode_norm,
         "revision": rev_norm,
         "cad_sha256": cad_hex,
         "purpose": purpose,
         "unit_system": unit_system,
+        "expected_ports": exp_ports_norm,
+        "temp_table_csv": str(temp_table_csv) if temp_table_csv is not None else None,
     }
     ev["quantities"] = build_quantities(
         ev,
@@ -2318,6 +2678,7 @@ def extract_solver_evidence(
         purpose=purpose,
         unit_system=unit_system,
         temp_unit=temp_unit,
+        expected_ports=exp_ports_norm,
     )
     return ev
 
@@ -2379,6 +2740,7 @@ def audit_evidence(
     expected_heat: float | None = None,
     heat_set: str | None = None,
     tol_heat: float = 0.01,
+    expected_ports: Sequence[str] | str | None = None,
     min_buckling_sf: float | None = None,
     min_freq_hz: float | None = None,
     t_sink_min: float | None = None,
@@ -2390,6 +2752,11 @@ def audit_evidence(
     diag = evidence["diagnostics"]
     res = evidence["results"]
     model = evidence["model"]
+    eff_expected_ports = _normalize_expected_ports(expected_ports)
+    if eff_expected_ports is None:
+        ctx_ep = evidence.get("context", {}).get("expected_ports")
+        if ctx_ep is not None:
+            eff_expected_ports = _normalize_expected_ports(ctx_ep)
 
     # 1. Solver health (always checked; fails closed on journal conflict or unverified completion)
     conflict = bool(diag.get("journal_conflict", False))
@@ -2516,6 +2883,19 @@ def audit_evidence(
 
     # 4. Thermal heat-flow balance (signed conservation: Q_in + sum(Q_react) == 0 across all ports
     #    at the final (step, increment, time), or exact signed port reaction when heat_set is given)
+    if eff_expected_ports is not None and expected_heat is None:
+        h_scope, h_complete, obs_ports, h_comp_diags = _evaluate_heat_channel_completeness(evidence, eff_expected_ports)
+        checks.append({
+            "gate": "heat_channel_completeness",
+            "status": "PASS" if h_complete else "FAIL",
+            "detail": (
+                f"All expected heat ports {eff_expected_ports} matched ({h_scope})."
+                if h_complete
+                else "; ".join(h_comp_diags)
+            ),
+            "observed_ports": obs_ports,
+        })
+
     if expected_heat is not None:
         gate_heat = "heat_port_parity" if heat_set is not None else "heat_balance"
         raw_hfs = res["heat_flows"]
@@ -2528,6 +2908,11 @@ def audit_evidence(
             hfs = _select_final_records(raw_hfs, target_set=heat_set)
         else:
             hfs = [r for r in raw_hfs if heat_set is None or r.get("set") == heat_set]
+        port_comp_ok = True
+        port_comp_diags: list[str] = []
+        if heat_set is None and eff_expected_ports is not None:
+            _, h_comp, _, port_comp_diags = _evaluate_heat_channel_completeness(evidence, eff_expected_ports)
+            port_comp_ok = bool(h_comp)
         if hf_mixed_meta:
             checks.append({
                 "gate": gate_heat,
@@ -2542,6 +2927,12 @@ def audit_evidence(
                     "Refusing to sum heat-flow ports across mismatched steps/times or duplicate ports: "
                     + "; ".join(diag.get("heat_time_diagnostics", []))
                 ),
+            })
+        elif heat_set is None and not port_comp_ok:
+            checks.append({
+                "gate": gate_heat,
+                "status": "FAIL",
+                "detail": "Incomplete or mismatched heat ports: " + "; ".join(port_comp_diags),
             })
         elif not hfs:
             checks.append({
@@ -2619,31 +3010,43 @@ def audit_evidence(
                 "line": f1["line"],
             })
 
-    # 7. Thermal maximum-principle bounds
+    # 7. Thermal maximum-principle bounds (strictly separate temp_not_in_stdout from temp_bounds_violated!)
     if t_sink_min is not None:
         tb = res.get("temperature_bounds")
         if not tb or tb["min"] is None or tb["max"] is None:
             checks.append({
                 "gate": "thermal_bounds",
-                "status": "FAIL",
-                "detail": "No temperature field bounds extracted from solver output.",
+                "status": "INCONCLUSIVE",
+                "reason_code": "temp_not_in_stdout",
+                "detail": (
+                    "temp_not_in_stdout: no temperature field bounds extracted from solver stdout "
+                    "(pass --temp-table-csv <path> to validate external nodal temperatures)."
+                ),
             })
         else:
             msg = units_check.thermal_bounds_check(
                 t_sink_min, tb["min"], tb["max"], t_source_max=t_source_max, tol=tol_temp
             )
+            ok_tb = msg.startswith("OK")
             checks.append({
                 "gate": "thermal_bounds",
-                "status": "PASS" if msg.startswith("OK") else "FAIL",
-                "detail": msg,
+                "status": "PASS" if ok_tb else "FAIL",
+                "reason_code": "temp_bounds_ok" if ok_tb else "temp_bounds_violated",
+                "detail": msg if ok_tb else f"temp_bounds_violated: {msg}",
                 "extracted_value": [tb["min"], tb["max"]],
             })
 
-    overall = "PASS" if all(c["status"] == "PASS" for c in checks) else "FAIL"
+    if any(c["status"] == "FAIL" for c in checks):
+        overall = "FAIL"
+    elif any(c["status"] == "INCONCLUSIVE" for c in checks):
+        overall = "INCONCLUSIVE"
+    else:
+        overall = "PASS"
     return {
         "overall": overall,
         "passed": sum(1 for c in checks if c["status"] == "PASS"),
         "failed": sum(1 for c in checks if c["status"] == "FAIL"),
+        "inconclusive": sum(1 for c in checks if c["status"] == "INCONCLUSIVE"),
         "checks": checks,
     }
 
@@ -2679,6 +3082,13 @@ def build_solver_triad_envelope(
         limitations.append("unit_system not declared (units reported as solver_native)")
     for hdiag in evidence.get("diagnostics", {}).get("heat_time_diagnostics", []):
         limitations.append(hdiag)
+    for cdiag in evidence.get("diagnostics", {}).get("heat_completeness_diagnostics", []):
+        limitations.append(cdiag)
+    if evidence.get("diagnostics", {}).get("err_file_ambiguous"):
+        cands = evidence.get("diagnostics", {}).get("err_file_candidates", [])
+        limitations.append(
+            f"ambiguous/unmatched sibling .err files in run directory ({cands}); refusing to pick an arbitrary .err file"
+        )
     if eff_purpose == "absolute_accuracy":
         limitations.append(
             "discretization uncertainty (GCI) not attached in single-run extraction; quantities remain DIAGNOSTIC"
@@ -2868,9 +3278,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tol-mass", action=_SingleOptionAction, type=float, default=0.02, help="Relative tolerance for CAD/mesh mass parity (default 0.02).")
     parser.add_argument("--expected-heat", action=_SingleOptionAction, type=float, default=None, help="Net applied heat input Q_in (verified signed against -sum(Q_react)).")
     parser.add_argument("--heat-set", action=_SingleOptionAction, type=str, default=None, help="Restrict heat parity to this boundary node set.")
+    parser.add_argument("--expected-ports", action=_SingleOptionAction, type=str, default=None, help="Comma-separated list of expected heat-balance ports (required to attest completeness on MAPDL FSUM).")
     parser.add_argument("--tol-heat", action=_SingleOptionAction, type=float, default=0.01)
     parser.add_argument("--min-buckling-sf", action=_SingleOptionAction, type=float, default=None, help="Minimum required first buckling factor.")
     parser.add_argument("--min-freq-hz", action=_SingleOptionAction, type=float, default=None, help="Minimum required first modal frequency (Hz).")
+    parser.add_argument("--temp-table-csv", action=_SingleOptionAction, type=str, default=None, help="Optional external nodal temperature table CSV (1-col *VWRITE or 2-col node_id,temp).")
     parser.add_argument("--t-sink-min", action=_SingleOptionAction, type=float, default=None, help="Minimum boundary/sink temperature for thermal bounds check.")
     parser.add_argument("--t-source-max", action=_SingleOptionAction, type=float, default=None, help="Optional maximum boundary temperature (requires --t-sink-min).")
     parser.add_argument("--tol-temp", action=_SingleOptionAction, type=float, default=0.0)
@@ -2923,6 +3335,8 @@ def main(argv: list[str] | None = None) -> int:
             purpose=args.purpose,
             unit_system=args.unit_system,
             temp_unit=args.temp_unit,
+            expected_ports=args.expected_ports,
+            temp_table_csv=args.temp_table_csv,
         )
         aud = audit_evidence(
             ev,
@@ -2935,6 +3349,7 @@ def main(argv: list[str] | None = None) -> int:
             expected_heat=args.expected_heat,
             heat_set=args.heat_set,
             tol_heat=args.tol_heat,
+            expected_ports=args.expected_ports,
             min_buckling_sf=args.min_buckling_sf,
             min_freq_hz=args.min_freq_hz,
             t_sink_min=args.t_sink_min,
@@ -2971,7 +3386,11 @@ def main(argv: list[str] | None = None) -> int:
         print(serialized)
     else:
         print(_format_human_summary(ev, aud))
-    return 0 if aud["overall"] == "PASS" else 2
+    if aud["overall"] == "PASS":
+        return 0
+    if aud["overall"] == "INCONCLUSIVE":
+        return 1
+    return 2
 
 
 if __name__ == "__main__":

@@ -33,15 +33,18 @@ import json
 import math
 import numbers
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from fractions import Fraction
+from pathlib import Path
 from typing import Any
 
 TOOL_NAME = "femis"
-TOOL_VERSION = "1.5.0"
+TOOL_VERSION = "1.6.0"
 TRIAD_ENVELOPE_SCHEMA = "triad_envelope.v1"
+QUANTITY_CATALOG_SCHEMA = "triad.quantity_catalog.v1.2"
+_QUANTITY_CATALOG_PATH = Path(__file__).resolve().parent / "quantity_catalog.json"
 
 CANONICAL_CHECK_TYPES = (
     "solver_evidence",
@@ -71,25 +74,222 @@ CANONICAL_ENVELOPE_STATUSES = (
     "USAGE_ERROR",
 )
 
-CANONICAL_PHYSICAL_UNITS = (
-    "m",
-    "mm",
-    "um",
-    "N",
-    "mN",
-    "Pa",
-    "kPa",
-    "MPa",
-    "W",
-    "mW",
-    "K",
-    "degC",
-    "Hz",
-    "mHz",
-    "kg",
-    "g",
-    "dimensionless",
-)
+_QUANTITY_CATALOG_CACHE: dict[str, Any] | None = None
+
+
+def load_quantity_catalog() -> dict[str, Any]:
+    """Load the shared byte-identical `triad.quantity_catalog.v1.2` JSON from `scripts/quantity_catalog.json`."""
+    global _QUANTITY_CATALOG_CACHE
+    if _QUANTITY_CATALOG_CACHE is None:
+        raw = json.loads(_QUANTITY_CATALOG_PATH.read_text(encoding="utf-8"))
+        if raw.get("schema") != QUANTITY_CATALOG_SCHEMA:
+            raise ValueError(
+                f"Unexpected quantity catalog schema {raw.get('schema')!r}; expected {QUANTITY_CATALOG_SCHEMA!r}"
+            )
+        _QUANTITY_CATALOG_CACHE = raw
+    return _QUANTITY_CATALOG_CACHE
+
+
+def _build_catalog_indexes() -> tuple[
+    tuple[str, ...],
+    dict[str, str],
+    dict[str, tuple[str, ...]],
+    dict[str, tuple[Fraction, Fraction]],
+    list[tuple[str, str]],
+]:
+    cat = load_quantity_catalog()
+    dims = cat["dimensions"]
+    all_units: list[str] = []
+    u_to_dim: dict[str, str] = {}
+    dim_to_units: dict[str, tuple[str, ...]] = {}
+    u_to_affine: dict[str, tuple[Fraction, Fraction]] = {}
+    for dim_name, dim_spec in dims.items():
+        units_map = dim_spec["units"]
+        dim_units: list[str] = []
+        for u_name, u_spec in units_map.items():
+            all_units.append(u_name)
+            dim_units.append(u_name)
+            u_to_dim[u_name] = dim_name
+            scale_q = Fraction(Decimal(str(u_spec["scale_to_base"])))
+            offset_q = Fraction(Decimal(str(u_spec.get("offset_to_base", "0"))))
+            u_to_affine[u_name] = (scale_q, offset_q)
+        dim_to_units[dim_name] = tuple(dim_units)
+    suffixes = sorted(
+        ((str(suf), str(dim)) for suf, dim in cat.get("metric_suffix_dimensions", {}).items()),
+        key=lambda item: len(item[0]),
+        reverse=True,
+    )
+    return tuple(all_units), u_to_dim, dim_to_units, u_to_affine, suffixes
+
+
+(
+    CANONICAL_PHYSICAL_UNITS,
+    _UNIT_TO_DIMENSION,
+    _DIMENSION_TO_UNITS,
+    _UNIT_TO_AFFINE,
+    _SUFFIX_TO_DIMENSION,
+) = _build_catalog_indexes()
+
+
+def unit_dimension(unit: str) -> str | None:
+    """Return canonical catalog dimension for `unit`, or None if unregistered."""
+    if not isinstance(unit, str):
+        return None
+    return _UNIT_TO_DIMENSION.get(unit)
+
+
+def units_for_dimension(dimension: str) -> tuple[str, ...]:
+    """Return all canonical catalog units registered for `dimension`."""
+    if dimension not in _DIMENSION_TO_UNITS:
+        raise ValueError(f"Unknown catalog dimension {dimension!r}")
+    return _DIMENSION_TO_UNITS[dimension]
+
+
+def infer_metric_dimension(metric: str) -> tuple[str | None, str | None]:
+    """Infer `(dimension, conflict_reason)` from a metric identifier using `quantity_catalog.v1.2`.
+
+    Checks exact-case suffix first, then case-insensitive suffix, plus explicit physical
+    keyword families. Returns `(None, reason)` if contradictory cues conflict.
+    """
+    if not isinstance(metric, str) or not metric.strip():
+        return None, "metric must be a non-empty string"
+    m_raw = metric.strip()
+    m_low = m_raw.lower()
+
+    # 1. Suffix match from catalog (longest suffix wins; exact case first, then case-insensitive).
+    suf_dim: str | None = None
+    for suf, dim in _SUFFIX_TO_DIMENSION:
+        if m_raw.endswith(suf) and len(m_raw) > len(suf):
+            suf_dim = dim
+            break
+    if suf_dim is None:
+        for suf, dim in _SUFFIX_TO_DIMENSION:
+            if m_low.endswith(suf.lower()) and len(m_low) > len(suf):
+                suf_dim = dim
+                break
+
+    # 2. Keyword/family cues (strictly separating area vs length, energy vs power,
+    #    temperature_delta vs temperature_abs, thermal_contact_resistance vs thermal_resistance vs resistance).
+    tokens = [t for t in re.split(r"[^a-z0-9]+", m_low) if t]
+    tok_set = set(tokens)
+    kw_dims: list[str] = []
+
+    if ("thermal" in tok_set and "contact" in tok_set and "resistance" in tok_set) or ("tcr" in tok_set):
+        kw_dims.append("thermal_contact_resistance")
+    elif "thermal" in tok_set and "resistance" in tok_set:
+        kw_dims.append("thermal_resistance")
+    elif "resistance" in tok_set or "ohm" in tok_set:
+        kw_dims.append("resistance")
+
+    if (
+        ("delta" in tok_set and bool(tok_set & {"t", "temp", "temperature"}))
+        or "deltak" in tok_set
+        or "deltac" in tok_set
+        or "temp_rise" in m_low
+        or "temperature_rise" in m_low
+        or "temp_drop" in m_low
+        or "temperature_drop" in m_low
+    ):
+        kw_dims.append("temperature_delta")
+    elif tok_set & {"temp", "temperature"}:
+        kw_dims.append("temperature_abs")
+
+    if "area" in tok_set:
+        kw_dims.append("area")
+    elif tok_set & {"volume", "vol"}:
+        kw_dims.append("volume")
+    elif tok_set & {"disp", "displacement", "clearance", "gap", "deflection", "length", "thickness", "radius", "diameter"}:
+        kw_dims.append("length")
+
+    if tok_set & {"energy", "enthalpy", "joule"}:
+        kw_dims.append("energy")
+    elif tok_set & {"heat", "power"}:
+        kw_dims.append("power")
+
+    if tok_set & {"reaction", "force", "load"}:
+        kw_dims.append("force")
+    if "mass" in tok_set:
+        kw_dims.append("mass")
+    if tok_set & {"freq", "frequency", "hz", "mhz", "khz"}:
+        kw_dims.append("frequency")
+    if "buckling" in tok_set:
+        kw_dims.append("dimensionless")
+    if tok_set & {"stress", "mises", "pressure"}:
+        kw_dims.append("pressure_stress")
+    if tok_set & {"voltage", "volt"}:
+        kw_dims.append("voltage")
+    if tok_set & {"current", "ampere"}:
+        kw_dims.append("current")
+    if tok_set & {"time", "duration"}:
+        kw_dims.append("time")
+
+    kw_unique = list(dict.fromkeys(kw_dims))
+    if len(kw_unique) > 1:
+        # Allow an unambiguous catalog suffix to disambiguate compound names (e.g. "load_time_s" -> time)
+        # ONLY if the suffix matches one of the keyword cues; otherwise fail closed as ambiguous.
+        if suf_dim is not None and suf_dim in kw_unique:
+            return suf_dim, None
+        return None, f"ambiguous physical dimensions {kw_unique} for metric {metric!r}"
+
+    kw_dim = kw_unique[0] if kw_unique else None
+    if suf_dim is not None and kw_dim is not None and suf_dim != kw_dim:
+        return None, (
+            f"conflicting dimension cues in metric {metric!r}: "
+            f"keyword implies {kw_dim!r} but suffix implies {suf_dim!r}"
+        )
+    return (suf_dim if suf_dim is not None else kw_dim), None
+
+
+def check_metric_unit(metric: str, unit: str, *, require_known_metric: bool = False) -> tuple[str, str]:
+    """Validate `(metric, unit)` against `triad.quantity_catalog.v1.2` (fail-closed on mismatch).
+
+    Returns `(dimension, unit)`. Raises `ValueError` if `unit` is unregistered, if `metric`
+    has conflicting cues, if `metric` implies a different dimension than `unit`, or (when
+    `require_known_metric=True`) if `metric` has no recognizable physical dimension.
+    """
+    if not isinstance(metric, str) or not metric.strip():
+        raise ValueError("metric must be a non-empty string")
+    if not isinstance(unit, str) or unit not in _UNIT_TO_DIMENSION:
+        raise ValueError(f"Unregistered unit {unit!r} (not in {QUANTITY_CATALOG_SCHEMA})")
+    u_dim = _UNIT_TO_DIMENSION[unit]
+    m_dim, conflict = infer_metric_dimension(metric)
+    if conflict is not None:
+        raise ValueError(conflict)
+    if m_dim is None:
+        if require_known_metric:
+            raise ValueError(
+                f"Unrecognized physical dimension for metric {metric!r} (unit={unit!r}); "
+                "cannot qualify without a registered dimension"
+            )
+        return u_dim, unit
+    if m_dim != u_dim:
+        raise ValueError(
+            f"Incompatible (metric, unit) pair ({metric!r}, {unit!r}): "
+            f"metric implies dimension {m_dim!r} ({_DIMENSION_TO_UNITS[m_dim]}), "
+            f"but unit {unit!r} belongs to dimension {u_dim!r}"
+        )
+    return u_dim, unit
+
+
+def convert_catalog_unit(value: object, from_unit: str, to_unit: str) -> Fraction:
+    """Exact rational conversion between two units of the SAME `quantity_catalog.v1.2` dimension."""
+    if from_unit not in _UNIT_TO_DIMENSION:
+        raise ValueError(f"Unregistered source unit {from_unit!r}")
+    if to_unit not in _UNIT_TO_DIMENSION:
+        raise ValueError(f"Unregistered target unit {to_unit!r}")
+    d_from = _UNIT_TO_DIMENSION[from_unit]
+    d_to = _UNIT_TO_DIMENSION[to_unit]
+    if d_from != d_to:
+        raise ValueError(
+            f"Cannot convert across incompatible dimensions: {from_unit!r} ({d_from}) -> {to_unit!r} ({d_to})"
+        )
+    val_q = _exact_fraction(value, "value")
+    if from_unit == to_unit:
+        return val_q
+    s_from, o_from = _UNIT_TO_AFFINE[from_unit]
+    s_to, o_to = _UNIT_TO_AFFINE[to_unit]
+    base_q = val_q * s_from + o_from
+    return (base_q - o_to) / s_to
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -911,6 +1111,327 @@ def load_drift_vs_gci_check(
     }
 
 
+def transient_energy_balance_check(
+    intervals: Sequence[Mapping[str, Any] | Sequence[Any]],
+    *,
+    max_abs_power_W: object | None = None,
+    max_rel_ratio: object | None = None,
+    max_cycle_abs_energy_J: object | None = None,
+    u_reconstruction_W: object = 0,
+    require_contiguous: bool = True,
+    time_gap_tol_s: object = 0,
+    cad_sha256: str | None = None,
+    revision: str | None = None,
+    mode: str | None = None,
+) -> dict[str, Any]:
+    """Domain-neutral transient control-volume energy-balance validator over time intervals (§4.3).
+
+    For each interval i = (t_start, t_end, e_in_J, e_out_J, e_gen_J, dU_J):
+      - R_i   = e_in_J - e_out_J + e_gen_J - dU_J   [J]
+      - eps_i = R_i / (t_end - t_start)             [W]
+      - scale_i = max(|e_in_J|, |e_out_J|, |e_gen_J|, |dU_J|)  [J]
+      - rel_i = |R_i| / scale_i  (0 when R_i == 0 == scale_i; fail-closed if scale_i == 0 and R_i != 0)
+
+    Enforces BOTH `max_abs_power_W` (when set) AND `max_rel_ratio` (when set) on every window,
+    so a small relative percentage of a large flux (e.g. 0.99% of 5 W = 49.5 mW) can NEVER hide
+    a violation of an explicit absolute power threshold (e.g. 0.001 mW = 1e-6 W).
+    Also flags clock overlaps, missing time windows (gaps), and opposite-sign peak cancellation.
+    """
+    if isinstance(intervals, (str, bytes)) or not isinstance(intervals, Sequence) or len(intervals) == 0:
+        raise ValueError("intervals must be a non-empty sequence of interval records")
+    if max_abs_power_W is None and max_rel_ratio is None and max_cycle_abs_energy_J is None:
+        raise ValueError(
+            "At least one explicit acceptance threshold must be provided "
+            "(max_abs_power_W, max_rel_ratio, or max_cycle_abs_energy_J)"
+        )
+    if not isinstance(require_contiguous, bool):
+        raise ValueError("require_contiguous must be a strict bool")
+
+    abs_lim_q = _exact_fraction(max_abs_power_W, "max_abs_power_W") if max_abs_power_W is not None else None
+    if abs_lim_q is not None and abs_lim_q < 0:
+        raise ValueError("max_abs_power_W must be >= 0")
+    rel_lim_q = _exact_fraction(max_rel_ratio, "max_rel_ratio") if max_rel_ratio is not None else None
+    if rel_lim_q is not None and rel_lim_q < 0:
+        raise ValueError("max_rel_ratio must be >= 0")
+    cyc_lim_q = (
+        _exact_fraction(max_cycle_abs_energy_J, "max_cycle_abs_energy_J")
+        if max_cycle_abs_energy_J is not None
+        else None
+    )
+    if cyc_lim_q is not None and cyc_lim_q < 0:
+        raise ValueError("max_cycle_abs_energy_J must be >= 0")
+    u_rec_q = _exact_fraction(u_reconstruction_W, "u_reconstruction_W")
+    if u_rec_q < 0:
+        raise ValueError("u_reconstruction_W must be >= 0")
+    gap_tol_q = _exact_fraction(time_gap_tol_s, "time_gap_tol_s")
+    if gap_tol_q < 0:
+        raise ValueError("time_gap_tol_s must be >= 0")
+
+    def _to_finite_f64(q: Fraction, label: str) -> float:
+        try:
+            fv = float(q)
+        except OverflowError as exc:
+            raise ValueError(f"transient_energy_balance_check {label} overflowed float64") from exc
+        if not math.isfinite(fv):
+            raise ValueError(f"transient_energy_balance_check {label} overflowed float64")
+        return 0.0 if fv == 0.0 else fv
+
+    parsed_rows: list[tuple[Fraction, Fraction, Fraction, Fraction, Fraction, Fraction]] = []
+    for idx, item in enumerate(intervals):
+        if isinstance(item, Mapping):
+            req_cols = ("t_start", "t_end", "e_in_J", "e_out_J", "e_gen_J", "dU_J")
+            missing = [k for k in req_cols if k not in item]
+            if missing:
+                raise ValueError(f"interval[{idx}] missing required keys: {missing}")
+            vals = tuple(_exact_fraction(item[k], f"interval[{idx}].{k}") for k in req_cols)
+        elif isinstance(item, Sequence) and not isinstance(item, (str, bytes)) and len(item) == 6:
+            col_names = ("t_start", "t_end", "e_in_J", "e_out_J", "e_gen_J", "dU_J")
+            vals = tuple(_exact_fraction(item[j], f"interval[{idx}].{col_names[j]}") for j in range(6))
+        else:
+            raise ValueError(
+                f"interval[{idx}] must be a 6-tuple (t_start, t_end, e_in_J, e_out_J, e_gen_J, dU_J) "
+                "or a mapping with those keys"
+            )
+        t0_q, t1_q, e_in_q, e_out_q, e_gen_q, du_q = vals
+        if t1_q <= t0_q:
+            raise ValueError(f"interval[{idx}] requires t_end > t_start (got {float(t0_q):g}..{float(t1_q):g})")
+        parsed_rows.append((t0_q, t1_q, e_in_q, e_out_q, e_gen_q, du_q))
+
+    windows_out: list[dict[str, Any]] = []
+    reasons: list[str] = []
+    time_gaps: list[dict[str, Any]] = []
+    clock_overlaps: list[dict[str, Any]] = []
+
+    total_dt_q = Fraction(0)
+    cycle_r_q = Fraction(0)
+    cycle_abs_r_q = Fraction(0)
+    worst_idx = 0
+    worst_abs_p_q = Fraction(-1)
+    worst_signed_p_q = Fraction(0)
+    worst_rel_q: Fraction | None = Fraction(0)
+    rel_unbounded = False
+
+    abs_power_passed: bool | None = True if abs_lim_q is not None else None
+    rel_ratio_passed: bool | None = True if rel_lim_q is not None else None
+
+    prev_t1_q: Fraction | None = None
+    for idx, (t0_q, t1_q, e_in_q, e_out_q, e_gen_q, du_q) in enumerate(parsed_rows):
+        if prev_t1_q is not None:
+            delta_gap_q = t0_q - prev_t1_q
+            if delta_gap_q < -gap_tol_q:
+                clock_overlaps.append({
+                    "after_window": idx - 1,
+                    "before_window": idx,
+                    "prev_t_end_s": _to_finite_f64(prev_t1_q, "prev_t_end_s"),
+                    "next_t_start_s": _to_finite_f64(t0_q, "next_t_start_s"),
+                    "overlap_s": _to_finite_f64(-delta_gap_q, "overlap_s"),
+                })
+            elif delta_gap_q > gap_tol_q:
+                time_gaps.append({
+                    "after_window": idx - 1,
+                    "before_window": idx,
+                    "prev_t_end_s": _to_finite_f64(prev_t1_q, "prev_t_end_s"),
+                    "next_t_start_s": _to_finite_f64(t0_q, "next_t_start_s"),
+                    "gap_s": _to_finite_f64(delta_gap_q, "gap_s"),
+                })
+        prev_t1_q = t1_q
+
+        dt_q = t1_q - t0_q
+        r_q = e_in_q - e_out_q + e_gen_q - du_q
+        eps_q = r_q / dt_q
+        abs_eps_q = abs(eps_q)
+        eff_abs_eps_q = abs_eps_q + u_rec_q
+        scale_q = max(abs(e_in_q), abs(e_out_q), abs(e_gen_q), abs(du_q))
+
+        total_dt_q += dt_q
+        cycle_r_q += r_q
+        cycle_abs_r_q += abs(r_q)
+
+        if abs_eps_q > worst_abs_p_q:
+            worst_abs_p_q = abs_eps_q
+            worst_signed_p_q = eps_q
+            worst_idx = idx
+
+        if scale_q == 0:
+            if r_q == 0 and u_rec_q == 0:
+                rel_q: Fraction | None = Fraction(0)
+            else:
+                rel_q = None
+                rel_unbounded = True
+        else:
+            rel_q = (abs(r_q) + u_rec_q * dt_q) / scale_q
+            if worst_rel_q is not None and rel_q > worst_rel_q:
+                worst_rel_q = rel_q
+
+        abs_ok: bool | None = None
+        if abs_lim_q is not None:
+            abs_ok = eff_abs_eps_q <= abs_lim_q
+            if not abs_ok:
+                abs_power_passed = False
+
+        rel_ok: bool | None = None
+        if rel_lim_q is not None:
+            rel_ok = (rel_q is not None) and (rel_q <= rel_lim_q)
+            if not rel_ok:
+                rel_ratio_passed = False
+
+        windows_out.append({
+            "index": idx,
+            "t_start": _to_finite_f64(t0_q, "t_start"),
+            "t_end": _to_finite_f64(t1_q, "t_end"),
+            "dt_s": _to_finite_f64(dt_q, "dt_s"),
+            "residual_J": _to_finite_f64(r_q, "residual_J"),
+            "residual_power_W": _to_finite_f64(eps_q, "residual_power_W"),
+            "abs_power_with_u_W": _to_finite_f64(eff_abs_eps_q, "abs_power_with_u_W"),
+            "rel_ratio": _to_finite_f64(rel_q, "rel_ratio") if rel_q is not None else None,
+            "abs_power_ok": abs_ok,
+            "rel_ratio_ok": rel_ok,
+        })
+
+    if rel_unbounded:
+        worst_rel_q = None
+
+    continuity_passed = (len(clock_overlaps) == 0) and (not require_contiguous or len(time_gaps) == 0)
+    if clock_overlaps:
+        reasons.append(f"overlapping/non-monotonic timestamps detected ({len(clock_overlaps)} overlap(s))")
+    if require_contiguous and time_gaps:
+        reasons.append(f"missing time window(s) detected ({len(time_gaps)} gap(s))")
+
+    worst_abs_with_u_q = worst_abs_p_q + u_rec_q
+    if abs_lim_q is not None and abs_power_passed is False:
+        reasons.append(
+            f"worst-window |eps| + u_rec = {_to_finite_f64(worst_abs_with_u_q, 'worst_abs_with_u_W'):g} W "
+            f"(window {worst_idx}) exceeds max_abs_power_W={_to_finite_f64(abs_lim_q, 'max_abs_power_W'):g} W"
+        )
+    if rel_lim_q is not None and rel_ratio_passed is False:
+        if worst_rel_q is None:
+            reasons.append(
+                f"unbounded relative energy residual on zero-flux window exceeds "
+                f"max_rel_ratio={_to_finite_f64(rel_lim_q, 'max_rel_ratio'):g}"
+            )
+        else:
+            reasons.append(
+                f"worst-window rel_ratio={_to_finite_f64(worst_rel_q, 'worst_rel_ratio'):g} "
+                f"exceeds max_rel_ratio={_to_finite_f64(rel_lim_q, 'max_rel_ratio'):g}"
+            )
+
+    cycle_energy_passed: bool | None = None
+    if cyc_lim_q is not None:
+        cycle_eff_j_q = abs(cycle_r_q) + u_rec_q * total_dt_q
+        cycle_energy_passed = cycle_eff_j_q <= cyc_lim_q
+        if not cycle_energy_passed:
+            reasons.append(
+                f"cycle |sum(R_i)| + u_rec*T = {_to_finite_f64(cycle_eff_j_q, 'cycle_eff_J'):g} J "
+                f"exceeds max_cycle_abs_energy_J={_to_finite_f64(cyc_lim_q, 'max_cycle_abs_energy_J'):g} J"
+            )
+
+    passed = (
+        continuity_passed
+        and (abs_power_passed is not False)
+        and (rel_ratio_passed is not False)
+        and (cycle_energy_passed is not False)
+    )
+    status = "PASS" if passed else "FAIL"
+
+    checked_items = ["transient_window_continuity"]
+    skipped_checks: list[str] = []
+    if abs_lim_q is not None:
+        checked_items.append("transient_abs_power_limit")
+    else:
+        skipped_checks.append("transient_abs_power_limit")
+    if rel_lim_q is not None:
+        checked_items.append("transient_rel_ratio_limit")
+    else:
+        skipped_checks.append("transient_rel_ratio_limit")
+    if cyc_lim_q is not None:
+        checked_items.append("transient_cycle_energy_limit")
+    else:
+        skipped_checks.append("transient_cycle_energy_limit")
+
+    open_limitations: list[str] = list(reasons)
+    if cycle_abs_r_q > 0 and abs(cycle_r_q) * Fraction(10) < cycle_abs_r_q:
+        open_limitations.append(
+            f"opposite-sign window residuals cancel in cycle integral "
+            f"(|sum(R_i)|={_to_finite_f64(abs(cycle_r_q), 'cycle_r'):g} J vs "
+            f"sum(|R_i|)={_to_finite_f64(cycle_abs_r_q, 'cycle_abs_r'):g} J)"
+        )
+    if not require_contiguous and time_gaps:
+        open_limitations.append(f"{len(time_gaps)} non-contiguous time gap(s) allowed by require_contiguous=False")
+    if cad_sha256 is None:
+        open_limitations.append("cad_sha256 not bound")
+    if mode is None:
+        open_limitations.append("operating mode not declared")
+    if passed:
+        open_limitations.append("single deterministic gate; QUALIFIED requires all 5 FEMis checks")
+
+    input_fp = canonical_input_sha256({
+        "intervals": [[str(c) for c in row] for row in parsed_rows],
+        "max_abs_power_W": str(abs_lim_q) if abs_lim_q is not None else None,
+        "max_rel_ratio": str(rel_lim_q) if rel_lim_q is not None else None,
+        "max_cycle_abs_energy_J": str(cyc_lim_q) if cyc_lim_q is not None else None,
+        "u_reconstruction_W": str(u_rec_q),
+        "require_contiguous": require_contiguous,
+        "time_gap_tol_s": str(gap_tol_q),
+    })
+
+    envelope = build_triad_envelope(
+        check_type="units_parity",
+        status=status,
+        input_sha256=input_fp,
+        checked_items=checked_items,
+        skipped_checks=skipped_checks,
+        open_limitations=open_limitations,
+        cad_sha256=cad_sha256,
+        revision=revision,
+        modes_checked=[mode] if mode else (),
+    )
+
+    worst_abs_f = _to_finite_f64(worst_abs_p_q, "worst_abs_power_W")
+    worst_signed_f = _to_finite_f64(worst_signed_p_q, "worst_signed_power_W")
+    worst_rel_f = _to_finite_f64(worst_rel_q, "worst_rel_ratio") if worst_rel_q is not None else None
+    cycle_r_f = _to_finite_f64(cycle_r_q, "cycle_residual_J")
+    cycle_abs_r_f = _to_finite_f64(cycle_abs_r_q, "cycle_abs_residual_J")
+    total_dt_f = _to_finite_f64(total_dt_q, "total_duration_s")
+    u_rec_f = _to_finite_f64(u_rec_q, "u_reconstruction_W")
+
+    if passed:
+        summary = (
+            f"PASS: transient control-volume energy balance closed across {len(parsed_rows)} window(s) "
+            f"(T={total_dt_f:g} s, worst |eps|={worst_abs_f:g} W at window {worst_idx}, "
+            f"cycle sum(R_i)={cycle_r_f:g} J)."
+        )
+    else:
+        summary = f"FAIL (DIAGNOSTIC): {'; '.join(reasons)}."
+
+    return {
+        "status": status,
+        "claim_status": "DIAGNOSTIC",
+        "blocks_qualification": not passed,
+        "window_count": len(parsed_rows),
+        "total_duration_s": total_dt_f,
+        "cycle_residual_J": cycle_r_f,
+        "cycle_abs_residual_J": cycle_abs_r_f,
+        "worst_window_index": worst_idx,
+        "worst_abs_power_W": worst_abs_f,
+        "worst_signed_power_W": worst_signed_f,
+        "worst_rel_ratio": worst_rel_f,
+        "u_reconstruction_W": u_rec_f,
+        "max_abs_power_W": _to_finite_f64(abs_lim_q, "max_abs_power_W") if abs_lim_q is not None else None,
+        "max_rel_ratio": _to_finite_f64(rel_lim_q, "max_rel_ratio") if rel_lim_q is not None else None,
+        "max_cycle_abs_energy_J": _to_finite_f64(cyc_lim_q, "max_cycle_abs_energy_J") if cyc_lim_q is not None else None,
+        "abs_power_passed": abs_power_passed,
+        "rel_ratio_passed": rel_ratio_passed,
+        "cycle_energy_passed": cycle_energy_passed,
+        "continuity_passed": continuity_passed,
+        "time_gaps": time_gaps,
+        "clock_overlaps": clock_overlaps,
+        "windows": windows_out,
+        "reasons": reasons,
+        "summary": summary,
+        "triad_envelope": envelope,
+    }
+
+
 def _selftest() -> None:
     print("Coherent unit systems (steel):")
     print(f"{'system':>10} {'len':>4} {'force':>5} {'stress':>6} {'mass':>8} "
@@ -965,6 +1486,20 @@ def _selftest() -> None:
     ld_bad = load_drift_vs_gci_check(0.008, 1.0, qoi_change_21_pct=0.8)
     assert ld_bad["status"] == "FAIL" and ld_bad["claim_status"] == "DIAGNOSTIC"
     assert ld_bad["blocks_qualification"] is True
+    assert check_metric_unit("contact_area_mm2", "mm2") == ("area", "mm2")
+    assert convert_catalog_unit(1, "mW", "uW") == Fraction(1000)
+    teb_ok = transient_energy_balance_check(
+        [(0.0, 10.0, 50.0, 20.0, 0.0, 30.0)],
+        max_abs_power_W=1e-6,
+        max_rel_ratio=0.01,
+    )
+    assert teb_ok["status"] == "PASS" and teb_ok["cycle_residual_J"] == 0.0
+    teb_bad = transient_energy_balance_check(
+        [(0.0, 1.0, 5.0, 4.9505, 0.0, 0.0)],
+        max_abs_power_W=1e-6,
+        max_rel_ratio=0.01,
+    )
+    assert teb_bad["status"] == "FAIL" and teb_bad["rel_ratio_passed"] is True and teb_bad["abs_power_passed"] is False
     print("\nOK: self-test passed.")
 
 

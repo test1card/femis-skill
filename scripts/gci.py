@@ -42,8 +42,10 @@ catastrophic cancellation as r -> 1.
 
 Stdlib only. Usage:
     python gci.py h1 f1 h2 f2 h3 f3 [--formal-order P] [--fs FS] [--grid4 h4 f4] [--abs-tol TOL] [--mode MODE] [--revision REV] [--cad-sha256 HEX] [--canonical-status] [--json]
+    python gci.py --two-grid-diagnostic h1 f1 h2 f2 [--mode MODE] [--revision REV] [--cad-sha256 HEX] [--canonical-status] [--json]
 where (h1,f1) is the FINEST grid. h = representative cell size (or time step);
 f = the QoI on that grid. h1 < h2 < h3 (< h4) (need not be a constant ratio).
+`--two-grid-diagnostic` emits a DIAGNOSTIC-only 2-grid span/ratio report (never PASS/QUALIFIED).
 
 Example (peak temperature, K), r ~ 2 refinement:
     python gci.py  1.0 305.20  2.0 306.10  4.0 308.50
@@ -53,6 +55,7 @@ from __future__ import annotations
 import json
 import sys
 from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 from math import copysign, exp, expm1, isfinite, log, log1p
 from pathlib import Path
 
@@ -769,6 +772,119 @@ def build_gci_triad_envelope(
     )
 
 
+def two_grid_diagnostic(h1, f1, h2, f2) -> dict:
+    """2-grid diagnostic sensitivity summary (§4.2): NEVER emits PASS, QUALIFIED, p, or GCI bound.
+
+    Inputs must be finite reals with 0 < h1 < h2 (finest grid first). Computes exact
+    refinement ratio `r21`, `signed_delta` (`f1 - f2`), `grid_span_abs`, and `grid_span_pct`.
+    """
+    _, dh1 = _validate_finite("h1", h1)
+    _, df1 = _validate_finite("f1", f1)
+    _, dh2 = _validate_finite("h2", h2)
+    _, df2 = _validate_finite("f2", f2)
+    raw_h1 = str(dh1)
+    raw_f1 = str(df1)
+    raw_h2 = str(dh2)
+    raw_f2 = str(df2)
+
+    q_h1 = Fraction(dh1)
+    q_f1 = Fraction(df1)
+    q_h2 = Fraction(dh2)
+    q_f2 = Fraction(df2)
+
+    if q_h1 <= 0 or q_h2 <= 0:
+        raise ValueError("Grid sizes h1, h2 must be positive.")
+    if q_h2 <= q_h1:
+        raise ValueError(f"Expected strictly increasing grid sizes h1 < h2 (finest first); got h1={raw_h1}, h2={raw_h2}.")
+
+    r21_q = q_h2 / q_h1
+    signed_delta_q = q_f1 - q_f2
+    span_abs_q = abs(signed_delta_q)
+    f1_zero = (q_f1 == 0)
+
+    def _f64(q: Fraction, name: str) -> float:
+        try:
+            fv = float(q)
+        except OverflowError as exc:
+            raise ValueError(f"two_grid_diagnostic {name} overflowed float64") from exc
+        if not isfinite(fv):
+            raise ValueError(f"two_grid_diagnostic {name} overflowed float64")
+        return 0.0 if fv == 0.0 else fv
+
+    r21 = _f64(r21_q, "r21")
+    signed_delta = _f64(signed_delta_q, "signed_delta")
+    grid_span_abs = _f64(span_abs_q, "grid_span_abs")
+    grid_span_pct = float("nan") if f1_zero else _f64(Fraction(100) * span_abs_q / abs(q_f1), "grid_span_pct")
+
+    warnings: list[str] = [
+        "Two-grid diagnostic only: observed order p, monotone convergence ratio R, and GCI discretization bound require >=3 systematically refined grids; NEVER QUALIFIED."
+    ]
+    if r21_q < Fraction(13, 10):
+        warnings.append(f"Refinement ratio r21={r21:.3f} < 1.3 (recommended minimum spacing).")
+    if f1_zero:
+        warnings.append("f1 == 0: relative grid_span_pct is undefined (use grid_span_abs in QoI units).")
+
+    return {
+        "mode_kind": "two_grid_diagnostic",
+        "n_grids": 2,
+        "h1": _f64(q_h1, "h1"),
+        "f1": _f64(q_f1, "f1"),
+        "h2": _f64(q_h2, "h2"),
+        "f2": _f64(q_f2, "f2"),
+        "h1_str": raw_h1,
+        "f1_str": raw_f1,
+        "h2_str": raw_h2,
+        "f2_str": raw_f2,
+        "r21": r21,
+        "signed_delta": signed_delta,
+        "grid_span_abs": grid_span_abs,
+        "grid_span_pct": grid_span_pct,
+        "f1_zero": f1_zero,
+        "valid": False,
+        "status": "DIAGNOSTIC",
+        "gci_status": "DIAGNOSTIC",
+        "canonical_status": "DIAGNOSTIC",
+        "warnings": warnings,
+    }
+
+
+def build_two_grid_triad_envelope(
+    res: dict,
+    *,
+    mode: str | None = None,
+    revision: str | None = None,
+    cad_sha256: str | None = None,
+) -> dict:
+    """Build a `triad_envelope.v1` for `--two-grid-diagnostic` (strictly `DIAGNOSTIC`, never `PASS`)."""
+    in_sha = units_check.canonical_input_sha256({
+        "mode_kind": "two_grid_diagnostic",
+        "h1": res["h1_str"],
+        "f1": res["f1_str"],
+        "h2": res["h2_str"],
+        "f2": res["f2_str"],
+    })
+    checked = ["refinement_ratio_r21", "two_grid_delta"]
+    skipped = ["observed_order_p", "monotone_convergence_ratio", "gci_fine_bound"]
+    limitations = list(res.get("warnings") or [])
+    if cad_sha256 is None:
+        limitations.append("cad_sha256 not bound")
+    if revision is None:
+        limitations.append("revision not declared")
+    if not mode:
+        limitations.append("operating mode not declared")
+    return units_check.build_triad_envelope(
+        check_type="gci_convergence",
+        status="DIAGNOSTIC",
+        input_sha256=in_sha,
+        checked_items=checked,
+        skipped_checks=skipped,
+        open_limitations=limitations,
+        cad_sha256=cad_sha256,
+        revision=revision,
+        modes_checked=[mode.strip()] if (isinstance(mode, str) and mode.strip()) else (),
+    )
+
+
 def _json_safe(obj):
     """Replace NaN/Inf floats with None for strict RFC 8259 JSON serialization."""
     if isinstance(obj, float):
@@ -781,7 +897,7 @@ def _json_safe(obj):
 
 
 def _parse_cli(argv):
-    """Parse 6 positional floats plus optional flags without breaking on negative QoIs."""
+    """Parse 6 positional floats (or 4 with --two-grid-diagnostic) plus optional flags."""
     if len(argv) == 1 and argv[0] in ("-h", "--help"):
         return None
     positionals = []
@@ -792,6 +908,7 @@ def _parse_cli(argv):
     abs_tol = None
     as_json = False
     canonical_status_flag = False
+    two_grid = False
     mode = None
     revision = None
     cad_sha256 = None
@@ -802,8 +919,8 @@ def _parse_cli(argv):
         if tok in ("-h", "--help"):
             raise ValueError("Pass -h/--help alone to display usage.")
         if tok in (
-            "--json", "--canonical-status", "--formal-order", "--fs", "--abs-tol", "--grid4",
-            "--mode", "--revision", "--cad-sha256",
+            "--json", "--canonical-status", "--two-grid-diagnostic", "--formal-order", "--fs",
+            "--abs-tol", "--grid4", "--mode", "--revision", "--cad-sha256",
         ):
             if tok in seen:
                 raise ValueError(f"Duplicate option: {tok}")
@@ -813,6 +930,9 @@ def _parse_cli(argv):
             i += 1
         elif tok == "--canonical-status":
             canonical_status_flag = True
+            i += 1
+        elif tok == "--two-grid-diagnostic":
+            two_grid = True
             i += 1
         elif tok == "--formal-order":
             if i + 1 >= len(argv):
@@ -859,9 +979,19 @@ def _parse_cli(argv):
         else:
             positionals.append(_parse_decimal_arg(tok))
             i += 1
-    if len(positionals) != 6:
-        raise ValueError("Expected 6 positional numbers: h1 f1 h2 f2 h3 f3.")
-    return positionals, Fs, formal_order, h4, f4, abs_tol, as_json, canonical_status_flag, mode, revision, cad_sha256
+    if two_grid:
+        disallowed = [opt for opt in ("--formal-order", "--fs", "--abs-tol", "--grid4") if opt in seen]
+        if disallowed:
+            raise ValueError(f"--two-grid-diagnostic cannot be combined with 3-grid GCI option(s): {disallowed}")
+        if len(positionals) != 4:
+            raise ValueError("--two-grid-diagnostic requires exactly 4 positional numbers: h1 f1 h2 f2.")
+    else:
+        if len(positionals) != 6:
+            raise ValueError("Expected 6 positional numbers: h1 f1 h2 f2 h3 f3.")
+    return (
+        positionals, Fs, formal_order, h4, f4, abs_tol,
+        as_json, canonical_status_flag, two_grid, mode, revision, cad_sha256,
+    )
 
 
 def main(argv):
@@ -874,12 +1004,19 @@ def main(argv):
         if parsed is None:
             print(__doc__)
             return 0
-        positionals, Fs, formal_order, h4, f4, abs_tol, as_json, canonical_status_flag, mode, revision, cad_sha256 = parsed
-        h1, f1, h2, f2, h3, f3 = positionals
-        res = gci(
-            h1, f1, h2, f2, h3, f3,
-            Fs=Fs, formal_order=formal_order, h4=h4, f4=f4, abs_tol=abs_tol,
-        )
+        (
+            positionals, Fs, formal_order, h4, f4, abs_tol,
+            as_json, canonical_status_flag, two_grid, mode, revision, cad_sha256,
+        ) = parsed
+        if two_grid:
+            h1, f1, h2, f2 = positionals
+            res2 = two_grid_diagnostic(h1, f1, h2, f2)
+        else:
+            h1, f1, h2, f2, h3, f3 = positionals
+            res = gci(
+                h1, f1, h2, f2, h3, f3,
+                Fs=Fs, formal_order=formal_order, h4=h4, f4=f4, abs_tol=abs_tol,
+            )
     except ValueError as e:
         if "--json" in argv:
             err_env = units_check.build_triad_envelope(
@@ -908,6 +1045,30 @@ def main(argv):
         else:
             print(f"error: {e}")
         return 2
+
+    if two_grid:
+        envelope2 = build_two_grid_triad_envelope(
+            res2,
+            mode=mode,
+            revision=revision,
+            cad_sha256=cad_sha256,
+        )
+        verdict2 = "DIAGNOSTIC: 2-grid refinement delta only (observed order p and GCI bound require >=3 grids)."
+        if as_json:
+            payload2 = _json_safe({
+                **res2,
+                "verdict": verdict2,
+                "exit_code": 0,
+                "triad_envelope": envelope2,
+            })
+            print(json.dumps(payload2, indent=2, allow_nan=False))
+            return 0
+        pct_s = f"{res2['grid_span_pct']:.3f} %" if isfinite(res2["grid_span_pct"]) else "n/a"
+        print(f"refinement ratio r21  = {res2['r21']:.3f}")
+        print(f"signed delta (f1-f2)  = {res2['signed_delta']:.5g}  (QoI units)")
+        print(f"grid span (2 grids)   = {res2['grid_span_abs']:.5g}  ({pct_s}; descriptive only, NOT a GCI bound)")
+        print(f"verdict               = {verdict2}")
+        return 0
 
     verdict = _verdict(res)
     status = _status_from_verdict(verdict)

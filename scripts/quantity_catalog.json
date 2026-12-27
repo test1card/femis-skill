@@ -1,0 +1,189 @@
+{
+  "schema": "triad.quantity_catalog.v1.2",
+  "version": "1.2.0",
+  "dimensions": {
+    "length": {
+      "base_unit": "m",
+      "units": {
+        "um": { "scale_to_base": "1e-6" },
+        "mm": { "scale_to_base": "1e-3" },
+        "m": { "scale_to_base": "1" }
+      }
+    },
+    "area": {
+      "base_unit": "m2",
+      "units": {
+        "mm2": { "scale_to_base": "1e-6" },
+        "m2": { "scale_to_base": "1" }
+      }
+    },
+    "volume": {
+      "base_unit": "m3",
+      "units": {
+        "mm3": { "scale_to_base": "1e-9" },
+        "cm3": { "scale_to_base": "1e-6" },
+        "m3": { "scale_to_base": "1" }
+      }
+    },
+    "mass": {
+      "base_unit": "kg",
+      "units": {
+        "mg": { "scale_to_base": "1e-6" },
+        "g": { "scale_to_base": "1e-3" },
+        "kg": { "scale_to_base": "1" }
+      }
+    },
+    "force": {
+      "base_unit": "N",
+      "units": {
+        "mN": { "scale_to_base": "1e-3" },
+        "N": { "scale_to_base": "1" },
+        "kN": { "scale_to_base": "1e3" }
+      }
+    },
+    "pressure_stress": {
+      "base_unit": "Pa",
+      "units": {
+        "Pa": { "scale_to_base": "1" },
+        "kPa": { "scale_to_base": "1e3" },
+        "MPa": { "scale_to_base": "1e6" }
+      }
+    },
+    "power": {
+      "base_unit": "W",
+      "units": {
+        "uW": { "scale_to_base": "1e-6" },
+        "mW": { "scale_to_base": "1e-3" },
+        "W": { "scale_to_base": "1" },
+        "kW": { "scale_to_base": "1e3" }
+      }
+    },
+    "energy": {
+      "base_unit": "J",
+      "units": {
+        "mJ": { "scale_to_base": "1e-3" },
+        "J": { "scale_to_base": "1" },
+        "kJ": { "scale_to_base": "1e3" }
+      }
+    },
+    "temperature_abs": {
+      "base_unit": "K",
+      "units": {
+        "K": { "scale_to_base": "1", "offset_to_base": "0" },
+        "degC": { "scale_to_base": "1", "offset_to_base": "273.15" }
+      }
+    },
+    "temperature_delta": {
+      "base_unit": "deltaK",
+      "units": {
+        "deltaK": { "scale_to_base": "1" },
+        "deltaC": { "scale_to_base": "1" }
+      }
+    },
+    "thermal_resistance": {
+      "base_unit": "K/W",
+      "units": {
+        "K/W": { "scale_to_base": "1" }
+      }
+    },
+    "thermal_contact_resistance": {
+      "base_unit": "m2*K/W",
+      "units": {
+        "m2*K/W": { "scale_to_base": "1" }
+      }
+    },
+    "time": {
+      "base_unit": "s",
+      "units": {
+        "ms": { "scale_to_base": "1e-3" },
+        "s": { "scale_to_base": "1" },
+        "min": { "scale_to_base": "60" },
+        "h": { "scale_to_base": "3600" }
+      }
+    },
+    "frequency": {
+      "base_unit": "Hz",
+      "units": {
+        "mHz": { "scale_to_base": "1e-3" },
+        "Hz": { "scale_to_base": "1" },
+        "kHz": { "scale_to_base": "1e3" }
+      }
+    },
+    "voltage": {
+      "base_unit": "V",
+      "units": {
+        "mV": { "scale_to_base": "1e-3" },
+        "V": { "scale_to_base": "1" }
+      }
+    },
+    "current": {
+      "base_unit": "A",
+      "units": {
+        "mA": { "scale_to_base": "1e-3" },
+        "A": { "scale_to_base": "1" }
+      }
+    },
+    "resistance": {
+      "base_unit": "Ohm",
+      "units": {
+        "mOhm": { "scale_to_base": "1e-3" },
+        "Ohm": { "scale_to_base": "1" },
+        "kOhm": { "scale_to_base": "1e3" }
+      }
+    },
+    "dimensionless": {
+      "base_unit": "dimensionless",
+      "units": {
+        "dimensionless": { "scale_to_base": "1" },
+        "percent": { "scale_to_base": "1e-2" },
+        "permille": { "scale_to_base": "1e-3" }
+      }
+    }
+  },
+  "metric_suffix_dimensions": {
+    "_um": "length",
+    "_mm": "length",
+    "_m": "length",
+    "_mm2": "area",
+    "_m2": "area",
+    "_mm3": "volume",
+    "_cm3": "volume",
+    "_m3": "volume",
+    "_mg": "mass",
+    "_g": "mass",
+    "_kg": "mass",
+    "_mN": "force",
+    "_N": "force",
+    "_kN": "force",
+    "_Pa": "pressure_stress",
+    "_kPa": "pressure_stress",
+    "_MPa": "pressure_stress",
+    "_uW": "power",
+    "_mW": "power",
+    "_W": "power",
+    "_kW": "power",
+    "_mJ": "energy",
+    "_J": "energy",
+    "_kJ": "energy",
+    "_mK": "temperature_abs",
+    "_K": "temperature_abs",
+    "_degC": "temperature_abs",
+    "_deltaK": "temperature_delta",
+    "_deltaC": "temperature_delta",
+    "_K_per_W": "thermal_resistance",
+    "_m2K_per_W": "thermal_contact_resistance",
+    "_ms": "time",
+    "_s": "time",
+    "_mHz": "frequency",
+    "_Hz": "frequency",
+    "_kHz": "frequency",
+    "_mV": "voltage",
+    "_V": "voltage",
+    "_mA": "current",
+    "_A": "current",
+    "_Ohm": "resistance",
+    "_ratio": "dimensionless",
+    "_permille": "dimensionless",
+    "_pct": "dimensionless"
+  }
+}

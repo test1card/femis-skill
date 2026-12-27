@@ -14,16 +14,16 @@
 
 ## Triad End-to-End Demo (CAD -> FEM -> Lean 4)
 
-**FEMis v1.5.0** is the CAE evidence pillar of the open **Triad 1.1** verification workflow alongside
-[**MechDfX v0.6.0**](https://github.com/test1card/mechdfx-skill) (OCCT CAD/DFM & `working_clearance_cad.v1`)
-and [**EngCert v4.4.0**](https://github.com/test1card/eng-cert-lean) (Lean 4 formal kernel gate, `0 sorryAx`, `0 ofReduceBool`).
+**FEMis v1.6.0** is the CAE evidence pillar of the open **Triad 1.2** verification workflow alongside
+[**MechDfX v0.7.0**](https://github.com/test1card/mechdfx-skill) (OCCT CAD/DFM & `working_clearance_cad.v1`)
+and [**EngCert v4.5.0**](https://github.com/test1card/eng-cert-lean) (Lean 4 formal kernel gate, `0 sorryAx`, `0 ofReduceBool`).
 Run the self-contained coaxial cryogenic shield-to-vessel demo (`Shield_S1` inside `Vacuum_Vessel`, real CalculiX thermo-mechanical `.dat` + GCI + OCCT STEP clearance) in one command from `eng-cert-lean`:
 
 ```bash
 python examples/triad_cryo_shield_demo/run_demo.py
 ```
 
-| Revision / Scenario | CAD (`MechDfX v0.6.0`) | FEM (`FEMis v1.5.0`) | Lean 4 Verdict (`EngCert v4.4.0`) |
+| Revision / Scenario | CAD (`MechDfX v0.7.0`) | FEM (`FEMis v1.6.0`) | Lean 4 Verdict (`EngCert v4.5.0`) |
 |---|---|---|---|
 | **Rev A (defective / spoofed)** | Tight gap, wrong part pair, or failed hardware test | Modal `.dat` swap (`analysis_kind="modal"`) or insufficient margin | **`NO-GO` / `REFUTED`** (exact Lean counterexample) |
 | **Rev B (qualified)** | Real OCCT `Shield_S1` vs `Vacuum_Vessel` (`working_clearance_cad.v1`) | Real CalculiX `thermo_mechanical` `--from-solver` + converged `gci.py PASS` (`working_clearance_fem.v1`) | **`PROVED` / `GO`** (`kernel_verified=true`) |
@@ -162,7 +162,7 @@ Only a corroborated **PASS** exits `0` (`INCONCLUSIVE` = `1`, `REJECT`/`FAIL` = 
 |---|---|
 | [`SKILL.md`](SKILL.md) | Lean playbook router: 3 entry situations, pre-solve material/BC/defeature table, run-note template, 5 checks before relying on a result, visual checkpoints, failure triage. |
 | `references/` ([`references_index.json`](references_index.json)) | **30** domain & solver field-note files loaded on demand (structural/nonlinear, thermal/cryo/radiation, CFD, EM, acoustics/NVH, fracture, fatigue, composites, plasticity, buckling, explicit/crash, coupled processes, topology opt, calibration, ROM/surrogates, V&V/UQ, solver landscape, live/MCP sessions) + generated [`references/provenance-coverage.md`](references/provenance-coverage.md). |
-| `scripts/` | **8** stdlib engineering tools (`gci.py`, `yplus.py`, `units_check.py` with 3D force-balance, table-range, thermal-bounds, load-parity, CAD-mesh parity & load-drift vs GCI checks, `extract_solver.py` artifact-first CalculiX/MAPDL extractor emitting `femis.quantity.v1`, deterministic `analysis_kind`, and `triad_envelope.v1`, `clearance_evidence.py` for `working_clearance_fem.v1` including `--from-solver` extraction, `rainflow.py`, `mac.py`, `hourglass_check.py`), `scripts/run_manifest_template.json`, provenance & eval helpers — covered by **128** test functions in `tests/test_scripts.py` (CI on Python 3.10–3.13). |
+| `scripts/` | **8** stdlib engineering tools (`gci.py`, `yplus.py`, `units_check.py` with 3D force-balance, table-range, thermal-bounds, load-parity, CAD-mesh parity & load-drift vs GCI checks, `extract_solver.py` artifact-first CalculiX/MAPDL extractor emitting `femis.quantity.v1`, deterministic `analysis_kind`, and `triad_envelope.v1`, `clearance_evidence.py` for `working_clearance_fem.v1` including `--from-solver` extraction, `rainflow.py`, `mac.py`, `hourglass_check.py`), `scripts/run_manifest_template.json`, provenance & eval helpers — covered by **132** test functions in `tests/test_scripts.py` (CI on Python 3.10–3.13). |
 | [`examples/`](examples/) | Runnable calculator examples (`gci-known-values`, `units-density-corruption`), a text refusal template (`single-mesh-claim-refusal`), and an end-to-end 3D thermal-radiation visual V&V walkthrough (`open-cryostat-thermal-vv`). |
 | [`evals/`](evals/) | **40** frozen offline decision/routing cases (`evals/prompts.json`, including 8 paired `accept`/`withhold` A/B controls and an identical-data comparison-vs-absolute pair), neutral JSON scorer (`scripts/run_skill_evals.py`), and opt-in paired runner (`scripts/live_eval.py`). |
 | Manifests | `skills_index.json`, `references_index.json`, `agents/openai.yaml`, `.claude-plugin/plugin.json`. |
@@ -177,7 +177,7 @@ Only a corroborated **PASS** exits `0` (`INCONCLUSIVE` = `1`, `REJECT`/`FAIL` = 
 
 | Layer | Current status |
 |---|---|
-| Calculators & examples | Automated CI tests (`128` tool test functions + example/metadata/eval tests) on Python 3.10–3.13. |
+| Calculators & examples | Automated CI tests (`132` tool test functions + example/metadata/eval tests) on Python 3.10–3.13. |
 | Router claims | Selected claims mapped in [`references/claims-validation.md`](references/claims-validation.md): 39 `SOURCE-BACKED` and 14 `QUALIFIED` (not an independent audit certificate). |
 | Reference provenance | Partial confidence tagging (`[AUTHOR-VERIFIED]`, `[DOCS-ONLY]`, `[VERIFIED-web]`, `[NEEDS-HW-TEST]`); **14/30** guidance files tagged (`32` `[AUTHOR-VERIFIED]` notes, [`references/provenance-coverage.md`](references/provenance-coverage.md)). Smoke-test untagged automation recipes on your own install first. |
 | Measured agent uplift | Not yet proven end-to-end on a 3D multi-solver benchmark; [`evals/RESULTS.md`](evals/RESULTS.md) records historical text trials and a frozen offline rubric. |

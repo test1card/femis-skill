@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.6.0] - 2026-12-28
+
+Triad 1.2 release — shared versioned quantity/unit catalog (`quantity_catalog.v1.2`), physical heat-channel completeness (`local_observation` vs `--expected-ports` aggregate balance), unambiguous sibling `.err` discovery & `input_files` SHA-256 manifest, validated `--temp-table-csv` support, 2-grid diagnostic GCI mode, and domain-neutral transient control-volume energy-balance checking (pure Python `stdlib`, zero external/Lean dependencies, `SKILL.md` unchanged at `213` lines):
+
+- **Shared versioned quantity & unit catalog (`scripts/quantity_catalog.json`, `scripts/units_check.py`, `scripts/extract_solver.py`):**
+  - Added byte-identical `scripts/quantity_catalog.json` (`triad.quantity_catalog.v1.2`) shared across `FEMis`, `MechDfX`, and `EngCert`, extending canonical units with `mm2`, `m2`, `mm3`, `cm3`, `m3`, `mg`, `kN`, `uW`, `kW`, `mJ`, `J`, `kJ`, `deltaK`, `deltaC`, `K/W`, `m2*K/W`, `ms`, `s`, `min`, `h`, `kHz`, `mV`, `V`, `mA`, `A`, `mOhm`, `Ohm`, `kOhm`, `percent`, and `permille`.
+  - Added `units_check.load_quantity_catalog()`, `unit_dimension()`, `units_for_dimension()`, `check_metric_unit()` (fail-closed on mismatched `(metric, unit)` pairs such as `contact_area_mm2` with `mm`, `energy_J` with `W`, `temp_max_K` with `deltaK`, or `K/W` with `m2*K/W`), and exact-`Fraction` `convert_catalog_unit()`; wired `extract_solver.qualify_quantity()` to the catalog.
+- **Physical channel completeness, `.err` discovery, `input_files` & `--temp-table-csv` (`scripts/extract_solver.py`):**
+  - Separated `scope: "local_observation"` (e.g. a single unnamed MAPDL `FSUM` without `--expected-ports`, emitting `heat_flow_obs_<param>` with `balance_complete: false` instead of a misleading global `heat_flow_net`) from `scope: "aggregate_balance"` (attested via exact order-insensitive `--expected-ports` matching, including legitimate single-port runs with `--expected-ports <PORT>`).
+  - Hardened MAPDL sibling `.err` discovery: prefers `<stem>.err`, falls back to standard `file.err` only when it is the sole `.err` in an isolated run directory, never grabs arbitrary foreign/ambiguous `.err` files, and records every hashed input file in `evidence["input_files"]`.
+  - Added `--temp-table-csv <path>` validating external 1-column (`*VWRITE`) and 2-column (`node_id,temp`) temperature tables against finiteness, node-index uniqueness, and model node count, and separated `reason_code: "temp_not_in_stdout"` (`INCONCLUSIVE`, exit `1`) from `"temp_bounds_violated"` (`FAIL`, exit `2`).
+- **2-grid diagnostic mode (`scripts/gci.py --two-grid-diagnostic`):**
+  - Added `two_grid_diagnostic(h1, f1, h2, f2)` and `--two-grid-diagnostic` CLI accepting 4 positional numbers and emitting a valid `triad_envelope.v1` strictly with `status: "DIAGNOSTIC"` (exit `0`, never `PASS`/`QUALIFIED`), `r21`, `signed_delta`, `grid_span_abs`, `grid_span_pct`, and `skipped_checks: ["observed_order_p", "monotone_convergence_ratio", "gci_fine_bound"]` without weakening the 3-grid path.
+- **Transient control-volume energy balance (`scripts/units_check.py: transient_energy_balance_check`):**
+  - Added exact-`Fraction`, domain-neutral interval validator computing `R_i = e_in - e_out + e_gen - dU` (J), `eps_i = R_i / dt_i` (W), worst-window `max(|eps_i|)`, and cycle integral `sum(R_i)`, enforcing both `max_abs_power_W` and `max_rel_ratio` (so a small relative share of a large flux never hides an absolute power breach), flagging clock overlaps, missing windows, and cancelling opposite-sign peaks, and emitting `triad_envelope.v1`.
+- **Tests & manifests (`tests/test_scripts.py`, `README.md`, `skills_index.json`, `SKILL.md`, `.claude-plugin/plugin.json`, `agents/openai.yaml`):**
+  - Expanded `tests/test_scripts.py` to `132` test functions covering all Triad 1.2 primitives and verified read-only against a real 180k-node MAPDL thermal solver output.
+
 ## [1.5.0] - 2026-12-26
 
 Triad 1.1 release — deterministic `analysis_kind` detection, canonical part-pair binding in `working_clearance_fem.v1`, and real CalculiX/MAPDL nodal displacement extraction (`--from-solver`) with exact conservative micrometer ceilings (pure Python `stdlib`, zero external/Lean dependencies, `SKILL.md` unchanged at `213` lines):
