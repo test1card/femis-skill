@@ -96,6 +96,7 @@ def _build_catalog_indexes() -> tuple[
     dict[str, tuple[str, ...]],
     dict[str, tuple[Fraction, Fraction]],
     list[tuple[str, str]],
+    list[tuple[str, re.Pattern[str], str]],
 ]:
     cat = load_quantity_catalog()
     dims = cat["dimensions"]
@@ -119,7 +120,14 @@ def _build_catalog_indexes() -> tuple[
         key=lambda item: len(item[0]),
         reverse=True,
     )
-    return tuple(all_units), u_to_dim, dim_to_units, u_to_affine, suffixes
+    semantic_rules: list[tuple[str, re.Pattern[str], str]] = []
+    for rule in cat.get("semantic_dimension_rules", []):
+        semantic_rules.append((
+            str(rule["id"]),
+            re.compile(str(rule["pattern"]), re.IGNORECASE),
+            str(rule["dimension"]),
+        ))
+    return tuple(all_units), u_to_dim, dim_to_units, u_to_affine, suffixes, semantic_rules
 
 
 (
@@ -128,6 +136,7 @@ def _build_catalog_indexes() -> tuple[
     _DIMENSION_TO_UNITS,
     _UNIT_TO_AFFINE,
     _SUFFIX_TO_DIMENSION,
+    _SEMANTIC_DIMENSION_RULES,
 ) = _build_catalog_indexes()
 
 
@@ -146,98 +155,53 @@ def units_for_dimension(dimension: str) -> tuple[str, ...]:
 
 
 def infer_metric_dimension(metric: str) -> tuple[str | None, str | None]:
-    """Infer `(dimension, conflict_reason)` from a metric identifier using `quantity_catalog.v1.2`.
+    """Infer `(dimension, conflict_reason)` per Triad 1.2 Addendum 1.2.1 §A1.
 
-    Checks exact-case suffix first, then case-insensitive suffix, plus explicit physical
-    keyword families. Returns `(None, reason)` if contradictory cues conflict.
+    1. `base = metric.strip().split(":", 1)[0]`.
+    2. Compute `suffix_dim` from `metric_suffix_dimensions` (longest suffix; exact case first,
+       then case-insensitive fallback).
+    3. Compute `semantic_dim` from the first matching rule in `semantic_dimension_rules`
+       (`re.search(rule["pattern"], base, re.IGNORECASE)`).
+    4. If BOTH `suffix_dim` and `semantic_dim` are defined and `suffix_dim != semantic_dim`
+       (e.g. `contact_area_mm`: `area` vs `length`), return `(None, conflict_reason)` (FAIL CLOSED).
+    5. Otherwise return `(suffix_dim or semantic_dim, None)`.
     """
     if not isinstance(metric, str) or not metric.strip():
         return None, "metric must be a non-empty string"
-    m_raw = metric.strip()
-    m_low = m_raw.lower()
+    base = metric.strip().split(":", 1)[0].strip()
+    if not base:
+        return None, "metric base identifier must be non-empty"
+    base_low = base.lower()
 
     # 1. Suffix match from catalog (longest suffix wins; exact case first, then case-insensitive).
-    suf_dim: str | None = None
+    suffix_dim: str | None = None
     for suf, dim in _SUFFIX_TO_DIMENSION:
-        if m_raw.endswith(suf) and len(m_raw) > len(suf):
-            suf_dim = dim
+        if base.endswith(suf) and len(base) > len(suf):
+            suffix_dim = dim
             break
-    if suf_dim is None:
+    if suffix_dim is None:
         for suf, dim in _SUFFIX_TO_DIMENSION:
-            if m_low.endswith(suf.lower()) and len(m_low) > len(suf):
-                suf_dim = dim
+            if base_low.endswith(suf.lower()) and len(base_low) > len(suf):
+                suffix_dim = dim
                 break
 
-    # 2. Keyword/family cues (strictly separating area vs length, energy vs power,
-    #    temperature_delta vs temperature_abs, thermal_contact_resistance vs thermal_resistance vs resistance).
-    tokens = [t for t in re.split(r"[^a-z0-9]+", m_low) if t]
-    tok_set = set(tokens)
-    kw_dims: list[str] = []
+    # 2. Ordered semantic_dimension_rules match from shared quantity_catalog.json (§A1).
+    semantic_dim: str | None = None
+    semantic_rule_id: str | None = None
+    for rule_id, pat, dim in _SEMANTIC_DIMENSION_RULES:
+        if pat.search(base):
+            semantic_dim = dim
+            semantic_rule_id = rule_id
+            break
 
-    if ("thermal" in tok_set and "contact" in tok_set and "resistance" in tok_set) or ("tcr" in tok_set):
-        kw_dims.append("thermal_contact_resistance")
-    elif "thermal" in tok_set and "resistance" in tok_set:
-        kw_dims.append("thermal_resistance")
-    elif "resistance" in tok_set or "ohm" in tok_set:
-        kw_dims.append("resistance")
-
-    if (
-        ("delta" in tok_set and bool(tok_set & {"t", "temp", "temperature"}))
-        or "deltak" in tok_set
-        or "deltac" in tok_set
-        or "temp_rise" in m_low
-        or "temperature_rise" in m_low
-        or "temp_drop" in m_low
-        or "temperature_drop" in m_low
-    ):
-        kw_dims.append("temperature_delta")
-    elif tok_set & {"temp", "temperature"}:
-        kw_dims.append("temperature_abs")
-
-    if "area" in tok_set:
-        kw_dims.append("area")
-    elif tok_set & {"volume", "vol"}:
-        kw_dims.append("volume")
-    elif tok_set & {"disp", "displacement", "clearance", "gap", "deflection", "length", "thickness", "radius", "diameter"}:
-        kw_dims.append("length")
-
-    if tok_set & {"energy", "enthalpy", "joule"}:
-        kw_dims.append("energy")
-    elif tok_set & {"heat", "power"}:
-        kw_dims.append("power")
-
-    if tok_set & {"reaction", "force", "load"}:
-        kw_dims.append("force")
-    if "mass" in tok_set:
-        kw_dims.append("mass")
-    if tok_set & {"freq", "frequency", "hz", "mhz", "khz"}:
-        kw_dims.append("frequency")
-    if "buckling" in tok_set:
-        kw_dims.append("dimensionless")
-    if tok_set & {"stress", "mises", "pressure"}:
-        kw_dims.append("pressure_stress")
-    if tok_set & {"voltage", "volt"}:
-        kw_dims.append("voltage")
-    if tok_set & {"current", "ampere"}:
-        kw_dims.append("current")
-    if tok_set & {"time", "duration"}:
-        kw_dims.append("time")
-
-    kw_unique = list(dict.fromkeys(kw_dims))
-    if len(kw_unique) > 1:
-        # Allow an unambiguous catalog suffix to disambiguate compound names (e.g. "load_time_s" -> time)
-        # ONLY if the suffix matches one of the keyword cues; otherwise fail closed as ambiguous.
-        if suf_dim is not None and suf_dim in kw_unique:
-            return suf_dim, None
-        return None, f"ambiguous physical dimensions {kw_unique} for metric {metric!r}"
-
-    kw_dim = kw_unique[0] if kw_unique else None
-    if suf_dim is not None and kw_dim is not None and suf_dim != kw_dim:
+    # 3. Internal name conflict: suffix and semantic rule disagree -> FAIL CLOSED regardless of unit!
+    if suffix_dim is not None and semantic_dim is not None and suffix_dim != semantic_dim:
         return None, (
             f"conflicting dimension cues in metric {metric!r}: "
-            f"keyword implies {kw_dim!r} but suffix implies {suf_dim!r}"
+            f"semantic rule {semantic_rule_id!r} implies {semantic_dim!r} "
+            f"but suffix implies {suffix_dim!r}"
         )
-    return (suf_dim if suf_dim is not None else kw_dim), None
+    return (suffix_dim if suffix_dim is not None else semantic_dim), None
 
 
 def check_metric_unit(metric: str, unit: str, *, require_known_metric: bool = False) -> tuple[str, str]:

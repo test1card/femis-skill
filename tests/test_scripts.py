@@ -1640,7 +1640,9 @@ def test_extract_solver_multistep_heat_balance_never_sums_across_steps_or_times(
     ev_m = extract_solver.extract_solver_evidence(out_m, unit_system="SI-m")
     assert len(ev_m["results"]["heat_balance_by_step"]) == 2
     assert ev_m["results"]["heat_balance_by_step"][-1]["net_heat_flow"] == pytest.approx(-17.0)
-    assert extract_solver.audit_evidence(ev_m, expected_heat=17.0)["overall"] == "PASS"
+    # Without --expected-ports, single unnamed MAPDL FSUM is local_observation and cannot close global heat_balance (F1).
+    assert extract_solver.audit_evidence(ev_m, expected_heat=17.0)["overall"] == "INCONCLUSIVE"
+    assert extract_solver.audit_evidence(ev_m, expected_heat=17.0, expected_ports=["Q2"])["overall"] == "PASS"
 
 
 def test_units_load_drift_vs_gci_check_fake_convergence_and_margin():
@@ -1990,8 +1992,9 @@ def test_astra_p0_2_and_p0_8_mapdl_inline_time_reset_and_fsum_grouping(tmp_path)
     )
     ev = extract_solver.extract_solver_evidence(out, unit_system="SI-m")
     assert len(ev["results"]["heat_balance_by_step"]) == 2
-    assert extract_solver.audit_evidence(ev, expected_heat=17.0)["overall"] == "FAIL"
-    assert extract_solver.audit_evidence(ev, expected_heat=9.0)["overall"] == "PASS"
+    assert extract_solver.audit_evidence(ev, expected_heat=17.0, expected_ports=["Q"])["overall"] == "FAIL"
+    assert extract_solver.audit_evidence(ev, expected_heat=9.0, expected_ports=["Q"])["overall"] == "PASS"
+    assert extract_solver.audit_evidence(ev, expected_heat=9.0)["overall"] == "INCONCLUSIVE"
     assert extract_solver.audit_evidence(ev, expected_load=300.0, load_component="fx")["overall"] == "FAIL"
     assert extract_solver.audit_evidence(ev, expected_load=200.0, load_component="fx")["overall"] == "PASS"
 
@@ -2402,7 +2405,8 @@ def test_astra_pass2_counterexamples_all_closed(tmp_path, capsys):
     ev_clk = extract_solver.extract_solver_evidence(out_clk, unit_system="SI-m")
     assert ev_clk["diagnostics"]["parse_errors"] == 0
     assert ev_clk["results"]["heat_flows"][0]["time"] == pytest.approx(1.0)
-    assert extract_solver.audit_evidence(ev_clk, expected_heat=10.0)["overall"] == "PASS"
+    assert extract_solver.audit_evidence(ev_clk, expected_heat=10.0)["overall"] == "INCONCLUSIVE"
+    assert extract_solver.audit_evidence(ev_clk, expected_heat=10.0, expected_ports=["Q"])["overall"] == "PASS"
 
     out_empty_t = tmp_path / "empty_t.out"
     out_empty_t.write_text(
@@ -4680,6 +4684,205 @@ def test_triad12_transient_energy_balance_check():
         units_check.transient_energy_balance_check([(0.0, 1.0, 1.0, 1.0, 0.0, 0.0)])  # no threshold
     with pytest.raises(ValueError):
         units_check.transient_energy_balance_check([(5.0, 5.0, 1.0, 1.0, 0.0, 0.0)], max_abs_power_W=1e-3)
+
+
+def test_astra_triad12_signoff_x1_f1_f2_f3_closed(tmp_path, capsys):
+    import json
+
+    # --- X1 (Addendum 1.2.1 §A1): shared semantic_dimension_rules + suffix conflict fail-closed ---
+    cat = units_check.load_quantity_catalog()
+    assert len(cat.get("semantic_dimension_rules", [])) >= 15
+
+    # Exact §A1 positive pairs
+    for metric, unit, exp_dim in (
+        ("heat_load", "W", "power"),
+        ("energy_total", "J", "energy"),
+        ("contact_area_mm2", "mm2", "area"),
+        ("temp_max_K", "K", "temperature_abs"),
+        ("temp_rise_deltaK", "deltaK", "temperature_delta"),
+        ("thermal_resistance", "K/W", "thermal_resistance"),
+        ("thermal_contact_resistance", "m2*K/W", "thermal_contact_resistance"),
+    ):
+        assert units_check.check_metric_unit(metric, unit, require_known_metric=True) == (exp_dim, unit)
+
+    # Exact §A1 + Astra fem.py negative pairs (including internal suffix-vs-semantic conflicts!)
+    for bad_metric, bad_unit in (
+        ("heat_load", "J"),
+        ("heat_load_W", "J"),
+        ("heat_flow_net", "J"),
+        ("energy_total", "W"),
+        ("energy_J", "W"),
+        ("power_W", "J"),
+        ("contact_area_mm", "mm"),
+        ("contact_area_mm:partA", "mm"),
+        ("contact_area_mm2", "mm"),
+        ("temp_max_K", "deltaK"),
+        ("temp_K", "deltaK"),
+        ("temp_rise_deltaK", "K"),
+        ("rise_deltaK", "K"),
+        ("thermal_resistance", "m2*K/W"),
+        ("r_K_per_W", "m2*K/W"),
+        ("thermal_contact_resistance", "K/W"),
+        ("r_m2K_per_W", "K/W"),
+    ):
+        with pytest.raises(ValueError, match="."):
+            units_check.check_metric_unit(bad_metric, bad_unit)
+
+    # qualify_quantity enforces the exact same §A1 rejection
+    gates = dict(
+        solver_health_passed=True,
+        balance_passed=True,
+        load_drift_passed=True,
+        physical_basis_verified=True,
+        fixed_location_verified=True,
+        gci_passed=True,
+    )
+    for bad_metric, bad_unit in (
+        ("heat_load", "J"),
+        ("energy_total", "W"),
+        ("contact_area_mm", "mm"),
+        ("contact_area_mm2", "mm"),
+        ("temp_max_K", "deltaK"),
+        ("temp_rise_deltaK", "K"),
+        ("thermal_resistance", "m2*K/W"),
+        ("thermal_contact_resistance", "K/W"),
+    ):
+        q_bad = {
+            "schema": "femis.quantity.v1",
+            "quantity_id": bad_metric,
+            "physical_meaning": "Test metric",
+            "value": 1.0,
+            "unit": bad_unit,
+            "location": "global:model",
+            "mode": "nominal",
+            "step": 1,
+            "increment": 1,
+            "time": 1.0,
+            "method": "solver",
+            "purpose": "absolute_accuracy",
+            "uncertainty": {"kind": "gci_bound", "half_width": 0.01, "unit": bad_unit, "coverage_factor": 1.25},
+            "load_drift_rel": 0.0,
+            "source_ref": "solve.out:1",
+            "source_sha256": "a" * 64,
+            "cad_sha256": "b" * 64,
+            "mesh_sha256": None,
+            "provenance": "computed_solver",
+            "status": "DIAGNOSTIC",
+        }
+        assert extract_solver.qualify_quantity(q_bad, **gates)["status"] == "DIAGNOSTIC", (bad_metric, bad_unit)
+
+    # --- F1: Local unnamed MAPDL FSUM WITHOUT --expected-ports NEVER closes global heat_balance ---
+    d_f1 = tmp_path / "f1_mapdl"
+    d_f1.mkdir()
+    o_f1 = d_f1 / "solve.out"
+    o_f1.write_text(
+        " |  Ansys MAPDL 2026 R1  Build 26.1  LINUX x64  |\n"
+        "--- M O D E L   S U M M A R Y --------------------------------------------------\n"
+        "Title: Single_FSUM_Demo\n"
+        "Elements         100  (all)\n"
+        "   Nodes           4\n"
+        "    DOFs           4\n"
+        "--- S O L U T I O N   S U M M A R Y --------------------------------------------\n"
+        "Analysis Type: Static (Steady-State)\n"
+        " LOAD STEP=1 SUBSTEP=1 TIME=1.0\n"
+        " *GET  Q_PLUG_FSUM  FROM  FSUM  ITEM=ITEM HEAT  VALUE=  -17.000\n"
+        " NUMBER OF WARNING MESSAGES ENCOUNTERED=          0\n"
+        " NUMBER OF ERROR   MESSAGES ENCOUNTERED=          0\n"
+        " |                               RUN COMPLETED                                 |\n",
+        encoding="utf-8",
+    )
+
+    rc_loc = extract_solver.main([str(o_f1), "--unit-system", "SI-m", "--expected-heat", "17", "--json"])
+    assert rc_loc == 1  # MUST NOT be 0!
+    p_loc = json.loads(capsys.readouterr().out)
+    assert p_loc["status"] == "INCONCLUSIVE"
+    assert p_loc["triad_envelope"]["status"] == "INCONCLUSIVE"
+    assert "heat_balance" not in p_loc["triad_envelope"]["checked_items"]
+    assert "heat_balance" in p_loc["triad_envelope"]["skipped_checks"]
+    hb_chk = [c for c in p_loc["audit"]["checks"] if c["gate"] == "heat_balance"][0]
+    assert hb_chk["status"] == "INCONCLUSIVE" and hb_chk["reason_code"] == "local_fsum_unattested"
+    assert all(q["quantity_id"] != "heat_flow_net" for q in p_loc["evidence"]["quantities"])
+
+    # Explicit single-port attestation (--expected-ports PLUG) -> PASS (rc 0)
+    rc_plug = extract_solver.main([
+        str(o_f1), "--unit-system", "SI-m", "--expected-ports", "PLUG", "--expected-heat", "17", "--json",
+    ])
+    assert rc_plug == 0
+    p_plug = json.loads(capsys.readouterr().out)
+    assert p_plug["status"] == "PASS" and "heat_balance" in p_plug["triad_envelope"]["checked_items"]
+
+    # Multi-port list with only 1 FSUM -> FAIL (rc 2)
+    rc_pm = extract_solver.main([
+        str(o_f1), "--unit-system", "SI-m", "--expected-ports", "PLUG,MOUNT", "--expected-heat", "17", "--json",
+    ])
+    assert rc_pm == 2
+    p_pm = json.loads(capsys.readouterr().out)
+    assert p_pm["status"] == "FAIL"
+
+    # --- F2 (Addendum 1.2.1 §A2): file.err fallback ONLY in isolated single-.out directory ---
+    (d_f1 / "file.err").write_text("*** ERROR *** file job\n", encoding="utf-8")
+    ev_iso = extract_solver.extract_solver_evidence(o_f1, unit_system="SI-m")
+    assert ev_iso["siblings"]["err"]["resolution"] == "mapdl_default_file_err"
+    assert ev_iso["diagnostics"]["errors"] == 1
+    assert any(f["role"] == "err" and Path(f["path"]).name == "file.err" for f in ev_iso["input_files"])
+
+    # Add second .out file in same folder -> shared folder MUST NOT read file.err!
+    (d_f1 / "other.out").write_text(o_f1.read_text(encoding="utf-8"), encoding="utf-8")
+    ev_shared = extract_solver.extract_solver_evidence(o_f1, unit_system="SI-m")
+    assert "err" not in ev_shared["siblings"]
+    assert ev_shared["diagnostics"]["err_file_ambiguous"] is True
+    assert ev_shared["diagnostics"]["errors"] == 0
+    assert [f["role"] for f in ev_shared["input_files"]] == ["primary_output"]
+    env_shared = extract_solver.build_solver_triad_envelope(ev_shared, extract_solver.audit_evidence(ev_shared))
+    assert any("ambiguous/unmatched sibling .err" in lim for lim in env_shared["open_limitations"])
+
+    # Exact stem match (<primary_stem>.err) ALWAYS wins even in shared folder and is hashed in input_files!
+    (d_f1 / "solve.err").write_text("*** WARNING *** stem matched\n", encoding="utf-8")
+    ev_stem = extract_solver.extract_solver_evidence(o_f1, unit_system="SI-m")
+    assert ev_stem["siblings"]["err"]["resolution"] == "stem_match"
+    assert ev_stem["diagnostics"]["err_file_ambiguous"] is False
+    assert any(f["role"] == "err" and Path(f["path"]).name == "solve.err" for f in ev_stem["input_files"])
+
+    # --- F3: --temp-table-csv header scale & delta-temperature rejection ---
+    for tag, csv_body, cli_unit in (
+        ("deltaK_2col", "node_id,temp_deltaK\n1,28\n2,29\n3,28\n4,29\n", "K"),
+        ("deltaC_2col", "node_id,temp_deltaC\n1,28\n2,29\n3,28\n4,29\n", "degC"),
+        ("dT_2col", "node_id,dT\n1,28\n2,29\n3,28\n4,29\n", "K"),
+        ("deltaK_1col", "temp_deltaK\n28\n29\n28\n29\n", "K"),
+        ("degC_vs_K", "node_id,temp_degC\n1,28\n2,29\n3,28\n4,29\n", "K"),
+        ("C_vs_K", "node_id,temp_C\n1,28\n2,29\n3,28\n4,29\n", "K"),
+        ("K_vs_degC", "node_id,temp_K\n1,28\n2,29\n3,28\n4,29\n", "degC"),
+        ("non_temp_hdr", "node_id,heat_W\n1,28\n2,29\n3,28\n4,29\n", "K"),
+    ):
+        cp = d_f1 / f"f3_{tag}.csv"
+        cp.write_text(csv_body, encoding="utf-8")
+        with pytest.raises(ValueError):
+            extract_solver.extract_solver_evidence(o_f1, unit_system="SI-m", temp_unit=cli_unit, temp_table_csv=cp)
+        rc_bad_csv = extract_solver.main([
+            str(o_f1), "--unit-system", "SI-m", "--temp-table-csv", str(cp),
+            "--temp-unit", cli_unit, "--t-sink-min", "27", "--t-source-max", "30", "--json",
+        ])
+        assert rc_bad_csv == 2, f"F3 {tag} expected exit 2, got {rc_bad_csv}"
+        j_bad_csv = json.loads(capsys.readouterr().out)
+        assert j_bad_csv["status"] == "USAGE_ERROR"
+
+    # Matching explicit scale headers and headerless 1-col *VWRITE with explicit --temp-unit MUST PASS!
+    for tag, csv_body, cli_unit in (
+        ("ok_K", "node_id,temp_K\n1,28\n2,29\n3,28\n4,29\n", "K"),
+        ("ok_degC", "node_id,temp_degC\n1,28\n2,29\n3,28\n4,29\n", "degC"),
+        ("ok_vwrite", "  0.2800E+02\n  0.2900E+02\n  0.2800E+02\n  0.2900E+02\n", "K"),
+    ):
+        cp = d_f1 / f"f3_{tag}.csv"
+        cp.write_text(csv_body, encoding="utf-8")
+        rc_ok_csv = extract_solver.main([
+            str(o_f1), "--unit-system", "SI-m", "--temp-table-csv", str(cp),
+            "--temp-unit", cli_unit, "--t-sink-min", "27", "--t-source-max", "30", "--json",
+        ])
+        assert rc_ok_csv == 0, f"F3 {tag} expected exit 0"
+        j_ok = json.loads(capsys.readouterr().out)
+        assert j_ok["status"] == "PASS"
+        q_tmax = next(q for q in j_ok["evidence"]["quantities"] if q["quantity_id"] == "temp_max")
+        assert q_tmax["unit"] == cli_unit
 
 
 if __name__ == "__main__":

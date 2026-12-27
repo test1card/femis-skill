@@ -185,5 +185,97 @@
     "_ratio": "dimensionless",
     "_permille": "dimensionless",
     "_pct": "dimensionless"
-  }
+  },
+  "semantic_dimension_rules": [
+    {
+      "id": "dimensionless_ratios_and_factors",
+      "pattern": "(?:^|_)(?:buckling_factor|safety_factor|load_factor|margin_of_safety|ratio|factor|permille|pct|percent|fraction|efficiency|emissivity|strain|poisson|count)(?:$|_)",
+      "dimension": "dimensionless"
+    },
+    {
+      "id": "thermal_contact_resistance",
+      "pattern": "(?:^|_)(?:thermal_contact_resistance|contact_resistance|tcr)(?:$|_)",
+      "dimension": "thermal_contact_resistance"
+    },
+    {
+      "id": "thermal_resistance",
+      "pattern": "(?:^|_)(?:thermal_resistance|r_th|rth)(?:$|_)",
+      "dimension": "thermal_resistance"
+    },
+    {
+      "id": "electrical_resistance",
+      "pattern": "(?:^|_)(?:electrical_resistance|wire_resistance|coil_resistance|heater_resistance|resistance)(?:$|_)",
+      "dimension": "resistance"
+    },
+    {
+      "id": "energy",
+      "pattern": "(?:^|_)(?:energy|enthalpy|work_done|heat_energy|thermal_energy|stored_energy)(?:$|_)",
+      "dimension": "energy"
+    },
+    {
+      "id": "power_and_heat_rate",
+      "pattern": "(?:^|_)(?:heat_load|heat_flow|heat_net|heat_abs|heat_leak|heat_rate|heat_balance|power|dissipation|wattage)(?:$|_)",
+      "dimension": "power"
+    },
+    {
+      "id": "temperature_delta",
+      "pattern": "(?:^|_)(?:temp_rise|temp_diff|temp_drop|temp_delta|delta_t|dtemp|dt_temp)(?:$|_)",
+      "dimension": "temperature_delta"
+    },
+    {
+      "id": "temperature_abs",
+      "pattern": "(?:^|_)(?:temperature|temp_max|temp_min|temp_avg|temp_mean|temp)(?:$|_)",
+      "dimension": "temperature_abs"
+    },
+    {
+      "id": "area",
+      "pattern": "(?:^|_)(?:contact_area|cross_section_area|surface_area|area)(?:$|_)",
+      "dimension": "area"
+    },
+    {
+      "id": "volume",
+      "pattern": "(?:^|_)(?:volume|part_vol|solid_vol|vol)(?:$|_)",
+      "dimension": "volume"
+    },
+    {
+      "id": "length_and_clearance",
+      "pattern": "(?:^|_)(?:working_clearance|clearance|gap|disp|displacement|deflection|bbox_x|bbox_y|bbox_z|stock_allowance|allowance|thickness|length|width|height|diameter|radius|distance)(?:$|_)",
+      "dimension": "length"
+    },
+    {
+      "id": "pressure_and_stress",
+      "pattern": "(?:^|_)(?:von_mises|principal_stress|stress|pressure|sigma_xx|sigma_yy|sigma_zz|sigma_xy|sigma_yz|sigma_xz|sigma_eq|sigma_1|sigma_2|sigma_3)(?:$|_)",
+      "dimension": "pressure_stress"
+    },
+    {
+      "id": "force_and_reaction",
+      "pattern": "(?:^|_)(?:reaction_fx|reaction_fy|reaction_fz|reaction_mag|reaction|rf_x|rf_y|rf_z|rf_mag|force|bolt_preload|preload)(?:$|_)",
+      "dimension": "force"
+    },
+    {
+      "id": "mass",
+      "pattern": "(?:^|_)(?:mass|weight)(?:$|_)",
+      "dimension": "mass"
+    },
+    {
+      "id": "frequency_and_modes",
+      "pattern": "(?:^|_)(?:frequency|natural_freq|eigenfreq|freq|mode_\\d+)(?:$|_)",
+      "dimension": "frequency"
+    },
+    {
+      "id": "voltage",
+      "pattern": "(?:^|_)(?:voltage|emf)(?:$|_)",
+      "dimension": "voltage"
+    },
+    {
+      "id": "current",
+      "pattern": "(?:^|_)(?:current|amperage)(?:$|_)",
+      "dimension": "current"
+    },
+    {
+      "id": "time",
+      "pattern": "(?:^|_)(?:duration|elapsed_time|cooldown_time|hold_time|rise_time|time)(?:$|_)",
+      "dimension": "time"
+    }
+  ]
 }

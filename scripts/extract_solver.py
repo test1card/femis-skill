@@ -1511,12 +1511,26 @@ def extract_mapdl(out_path: Path, *, include_siblings: bool = True) -> dict[str,
             err_path = stem_err
             err_resolution = "stem_match"
         else:
-            dir_errs = sorted(p for p in out_path.parent.glob("*.err") if p.is_file())
-            if len(dir_errs) == 1 and dir_errs[0].name == "file.err":
+            # Addendum 1.2.1 §A2 (F2): fallback to default `file.err` ONLY when BOTH:
+            #   (a) there is exactly one `.err` file in the directory and its name is `file.err` (case-insensitive), AND
+            #   (b) there is exactly one `.out` file in the directory (isolated single-run folder).
+            dir_errs = sorted(
+                p for p in out_path.parent.iterdir()
+                if p.is_file() and p.suffix.lower() == ".err"
+            )
+            dir_outs = sorted(
+                p for p in out_path.parent.iterdir()
+                if p.is_file() and p.suffix.lower() == ".out"
+            )
+            if (
+                len(dir_errs) == 1
+                and dir_errs[0].name.lower() == "file.err"
+                and len(dir_outs) == 1
+            ):
                 err_path = dir_errs[0]
                 err_resolution = "mapdl_default_file_err"
             elif dir_errs:
-                # Shared directory with multiple or foreign .err files: NEVER grab an arbitrary .err!
+                # Shared folder (>=2 .out files with file.err) or multiple/foreign .err files: NEVER guess!
                 err_file_ambiguous = True
                 err_file_candidates = [p.name for p in dir_errs]
 
@@ -1707,6 +1721,70 @@ def _normalize_expected_ports(expected_ports: Sequence[str] | str | None) -> lis
     return raw_items
 
 
+_TEMP_CSV_HDR_TOKEN_RE = re.compile(r"^[A-Za-zΔ][A-Za-z0-9_ ()\[\]/°Δ-]*$")
+_TEMP_CSV_DELTA_RE = re.compile(
+    r"(?:^|[^a-z0-9])(?:deltak|deltac|delta_?k|delta_?c|delta_?t|dt|dtemp|"
+    r"temp_?(?:rise|drop|diff|delta)|temperature_?(?:rise|drop|diff|delta))(?:$|[^a-z0-9])|"
+    r"_delta[kc](?:$|[^a-z0-9])|[Δ]\s*[tkc]",
+    re.IGNORECASE,
+)
+_TEMP_CSV_DEGC_RE = re.compile(
+    r"(?:^|[^a-z0-9])(?:deg_?c|celsius|°\s*c)(?:$|[^a-z0-9])|(?:_c|[\(\[]\s*c\s*[\)\]])$",
+    re.IGNORECASE,
+)
+_TEMP_CSV_KELVIN_RE = re.compile(
+    r"(?:^|[^a-z0-9])(?:kelvin)(?:$|[^a-z0-9])|(?:_k|[\(\[]\s*k\s*[\)\]])$",
+    re.IGNORECASE,
+)
+
+
+def _validate_temp_csv_header(temp_hdr: str, *, temp_unit: str, label: str) -> str | None:
+    """Validate explicit temperature scale/unit in a CSV column header against `--temp-unit` (F3).
+
+    - Rejects temperature-difference headers (`temp_deltaK`, `temp_deltaC`, `dT`, `deltaT`,
+      `temp_rise`, `temp_drop`, `ΔT`, etc.) for absolute temperature bounds (fail-closed!).
+    - Rejects non-temperature dimensions/units in the header (e.g. `heat_W`, `disp_mm`).
+    - Rejects explicit scale conflicts (e.g. `temp_degC` / `temp_C` with `--temp-unit K`,
+      or `temp_K` with `--temp-unit degC`) without silent conversion.
+    - Returns the matched header unit (`"K"` / `"degC"`) or `None` if header is scale-neutral
+      (e.g. `temp`, `T`, `temperature`).
+    """
+    hdr = temp_hdr.strip()
+    if _TEMP_CSV_DELTA_RE.search(hdr):
+        raise ValueError(
+            f"Temperature CSV header {hdr!r} in {label} declares a temperature difference (delta), "
+            "which cannot be used as absolute temperature bounds"
+        )
+    # Check catalog dimension on identifier-style headers (e.g. temp_deltaK, temp_W, heat_W, disp_mm)
+    ident_norm = re.sub(r"[\s\(\)\[\]]+", "_", hdr).strip("_")
+    if ident_norm:
+        inferred_dim, conflict = units_check.infer_metric_dimension(ident_norm)
+        if conflict is not None:
+            raise ValueError(f"Conflicting temperature CSV header {hdr!r} in {label}: {conflict}")
+        if inferred_dim == "temperature_delta":
+            raise ValueError(
+                f"Temperature CSV header {hdr!r} in {label} implies temperature_delta, "
+                "which cannot be used as absolute temperature bounds"
+            )
+        if inferred_dim is not None and inferred_dim != "temperature_abs":
+            raise ValueError(
+                f"Temperature CSV header {hdr!r} in {label} implies non-temperature dimension "
+                f"{inferred_dim!r}; expected absolute temperature ({temp_unit})"
+            )
+
+    has_degc = bool(_TEMP_CSV_DEGC_RE.search(hdr))
+    has_k = bool(_TEMP_CSV_KELVIN_RE.search(hdr))
+    if has_degc and has_k:
+        raise ValueError(f"Temperature CSV header {hdr!r} in {label} specifies conflicting scales (K and degC)")
+    header_unit = "degC" if has_degc else ("K" if has_k else None)
+    if header_unit is not None and header_unit != temp_unit:
+        raise ValueError(
+            f"Temperature CSV header {hdr!r} in {label} declares scale {header_unit!r}, "
+            f"conflicting with --temp-unit {temp_unit!r}; refusing silent scale mismatch without explicit conversion"
+        )
+    return header_unit
+
+
 def _parse_temp_table_csv(
     csv_path: Path,
     *,
@@ -1716,7 +1794,8 @@ def _parse_temp_table_csv(
     """Validate an external nodal temperature CSV (1-col raw MAPDL *VWRITE or 2-col node_id,temp).
 
     Fail-closed on missing/empty file, blank/NaN/Inf entries, non-positive/duplicate node IDs,
-    or node-count/index mismatch against the extracted solver model node count.
+    delta-temperature or mismatched-scale CSV headers (F3), or node-count/index mismatch
+    against the extracted solver model node count.
     """
     p = Path(csv_path)
     if not p.is_file():
@@ -1728,6 +1807,7 @@ def _parse_temp_table_csv(
     t_max: float | None = None
     row_count = 0
     fmt: str | None = None
+    header_unit: str | None = None
     seen_node_ids: set[int] = set()
     max_node_id = 0
     min_node_id: int | None = None
@@ -1749,11 +1829,17 @@ def _parse_temp_table_csv(
             # Optional header row on line 1 ONLY (strictly text header, never masking NaN/Inf!)
             if lineno == 1:
                 if len(cells) == 1 and _try_parse_finite_float(cells[0]) is None and not _NONFINITE_TOK_RE.fullmatch(cells[0]):
-                    if re.fullmatch(r"[A-Za-z][A-Za-z0-9_ ()/-]*", cells[0]):
+                    if _TEMP_CSV_HDR_TOKEN_RE.fullmatch(cells[0]):
+                        header_unit = _validate_temp_csv_header(
+                            cells[0], temp_unit=temp_unit, label=f"{p.name}:{lineno}"
+                        )
                         fmt = "single_col_vwrite"
                         continue
                 elif len(cells) == 2 and not cells[0].isdigit() and _try_parse_finite_float(cells[1]) is None and not _NONFINITE_TOK_RE.fullmatch(cells[1]):
-                    if re.fullmatch(r"[A-Za-z][A-Za-z0-9_ ()/-]*", cells[0]) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_ ()/-]*", cells[1]):
+                    if _TEMP_CSV_HDR_TOKEN_RE.fullmatch(cells[0]) and _TEMP_CSV_HDR_TOKEN_RE.fullmatch(cells[1]):
+                        header_unit = _validate_temp_csv_header(
+                            cells[1], temp_unit=temp_unit, label=f"{p.name}:{lineno}"
+                        )
                         fmt = "node_id_temp_csv"
                         continue
 
@@ -1820,6 +1906,7 @@ def _parse_temp_table_csv(
         "min": t_min,
         "max": t_max,
         "unit": temp_unit,
+        "header_unit": header_unit,
         "first_data_line": first_data_line,
     }
 
@@ -2909,9 +2996,15 @@ def audit_evidence(
         else:
             hfs = [r for r in raw_hfs if heat_set is None or r.get("set") == heat_set]
         port_comp_ok = True
+        port_comp_scope: str | None = None
         port_comp_diags: list[str] = []
-        if heat_set is None and eff_expected_ports is not None:
-            _, h_comp, _, port_comp_diags = _evaluate_heat_channel_completeness(evidence, eff_expected_ports)
+        if heat_set is None:
+            # F1: ALWAYS check heat-channel completeness for global heat_balance, even when
+            # --expected-ports is omitted! An unattested single/unnamed MAPDL FSUM MUST NEVER
+            # close global heat_balance as PASS (rc 0).
+            port_comp_scope, h_comp, _, port_comp_diags = _evaluate_heat_channel_completeness(
+                evidence, eff_expected_ports
+            )
             port_comp_ok = bool(h_comp)
         if hf_mixed_meta:
             checks.append({
@@ -2928,12 +3021,30 @@ def audit_evidence(
                     + "; ".join(diag.get("heat_time_diagnostics", []))
                 ),
             })
-        elif heat_set is None and not port_comp_ok:
+        elif heat_set is None and not hfs:
             checks.append({
                 "gate": gate_heat,
                 "status": "FAIL",
-                "detail": "Incomplete or mismatched heat ports: " + "; ".join(port_comp_diags),
+                "detail": f"No heat-flow reaction records extracted (heat_set={heat_set!r}).",
             })
+        elif heat_set is None and not port_comp_ok:
+            if eff_expected_ports is None and port_comp_scope == "local_observation":
+                checks.append({
+                    "gate": gate_heat,
+                    "status": "INCONCLUSIVE",
+                    "reason_code": "local_fsum_unattested",
+                    "detail": (
+                        "local_fsum_unattested: single/unnamed local FSUM cannot close global heat_balance "
+                        "without --expected-ports declaration: " + "; ".join(port_comp_diags)
+                    ),
+                })
+            else:
+                checks.append({
+                    "gate": gate_heat,
+                    "status": "FAIL",
+                    "reason_code": "heat_ports_incomplete",
+                    "detail": "Incomplete or mismatched heat ports: " + "; ".join(port_comp_diags),
+                })
         elif not hfs:
             checks.append({
                 "gate": gate_heat,
@@ -3069,7 +3180,7 @@ def build_solver_triad_envelope(
     eff_purpose = purpose or ctx.get("purpose") or "absolute_accuracy"
     eff_units = unit_system if unit_system is not None else ctx.get("unit_system")
 
-    checked = [str(c["gate"]) for c in audit.get("checks", [])]
+    checked = [str(c["gate"]) for c in audit.get("checks", []) if c.get("status") != "INCONCLUSIVE"]
     skipped = [g for g in _OPTIONAL_AUDIT_GATES if g not in checked]
     limitations: list[str] = []
     if eff_cad is None:
@@ -3087,7 +3198,7 @@ def build_solver_triad_envelope(
     if evidence.get("diagnostics", {}).get("err_file_ambiguous"):
         cands = evidence.get("diagnostics", {}).get("err_file_candidates", [])
         limitations.append(
-            f"ambiguous/unmatched sibling .err files in run directory ({cands}); refusing to pick an arbitrary .err file"
+            f"ambiguous/unmatched sibling .err files in run directory ({cands}; multiple .out or non-isolated .err); refusing to pick an arbitrary .err file"
         )
     if eff_purpose == "absolute_accuracy":
         limitations.append(
