@@ -1721,19 +1721,30 @@ def _normalize_expected_ports(expected_ports: Sequence[str] | str | None) -> lis
     return raw_items
 
 
-_TEMP_CSV_HDR_TOKEN_RE = re.compile(r"^[A-Za-zΔ][A-Za-z0-9_ ()\[\]/°Δ-]*$")
+_TEMP_CSV_HDR_TOKEN_RE = re.compile(r"^[A-Za-zΔ][A-Za-z0-9_ ()\[\]/°Δμ-]*$")
 _TEMP_CSV_DELTA_RE = re.compile(
     r"(?:^|[^a-z0-9])(?:deltak|deltac|delta_?k|delta_?c|delta_?t|dt|dtemp|"
     r"temp_?(?:rise|drop|diff|delta)|temperature_?(?:rise|drop|diff|delta))(?:$|[^a-z0-9])|"
     r"_delta[kc](?:$|[^a-z0-9])|[Δ]\s*[tkc]",
     re.IGNORECASE,
 )
+_TEMP_CSV_BRACKET_RE = re.compile(r"[\(\[]\s*([^\)\]]+?)\s*[\)\]]")
+_TEMP_CSV_UNSUPPORTED_SCALE_RE = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:[munpkMcdμ]K|[munp]deg_?C|deg_?[FR]|°\s*[FR]|"
+    r"milli_?kelvin|micro_?kelvin|fahrenheit|rankine)(?:$|[^A-Za-z0-9])|"
+    r"(?:_[munpkMcdμ]K|_[FR]|_deg_?[FR])$",
+)
+_TEMP_CSV_UNSUPPORTED_SCALE_CI_RE = re.compile(
+    r"(?:^|[^a-z0-9])(?:deg_?[fr]|°\s*[fr]|milli_?kelvin|micro_?kelvin|fahrenheit|rankine)(?:$|[^a-z0-9])|"
+    r"(?:_mk|_uk|_nk|_kk|_deg_?[fr])$",
+    re.IGNORECASE,
+)
 _TEMP_CSV_DEGC_RE = re.compile(
-    r"(?:^|[^a-z0-9])(?:deg_?c|celsius|°\s*c)(?:$|[^a-z0-9])|(?:_c|[\(\[]\s*c\s*[\)\]])$",
+    r"(?:^|[^a-z0-9])(?:deg_?c|celsius|°\s*c)(?:$|[^a-z0-9])|_c$",
     re.IGNORECASE,
 )
 _TEMP_CSV_KELVIN_RE = re.compile(
-    r"(?:^|[^a-z0-9])(?:kelvin)(?:$|[^a-z0-9])|(?:_k|[\(\[]\s*k\s*[\)\]])$",
+    r"(?:^|[^a-z0-9])(?:kelvin)(?:$|[^a-z0-9])|_k$",
     re.IGNORECASE,
 )
 
@@ -1743,6 +1754,9 @@ def _validate_temp_csv_header(temp_hdr: str, *, temp_unit: str, label: str) -> s
 
     - Rejects temperature-difference headers (`temp_deltaK`, `temp_deltaC`, `dT`, `deltaT`,
       `temp_rise`, `temp_drop`, `ΔT`, etc.) for absolute temperature bounds (fail-closed!).
+    - Rejects ANY explicit unit in brackets/parentheses (`[mK]`, `(uK)`, `[F]`, `[degR]`, etc.)
+      or suffix (`temp_mK`, `temp_uK`, `temp_F`, `temp_degF`, etc.) that is not supported or
+      does not match `--temp-unit` (NEVER reads `290 mK` as `290 K`!).
     - Rejects non-temperature dimensions/units in the header (e.g. `heat_W`, `disp_mm`).
     - Rejects explicit scale conflicts (e.g. `temp_degC` / `temp_C` with `--temp-unit K`,
       or `temp_K` with `--temp-unit degC`) without silent conversion.
@@ -1755,9 +1769,47 @@ def _validate_temp_csv_header(temp_hdr: str, *, temp_unit: str, label: str) -> s
             f"Temperature CSV header {hdr!r} in {label} declares a temperature difference (delta), "
             "which cannot be used as absolute temperature bounds"
         )
-    # Check catalog dimension on identifier-style headers (e.g. temp_deltaK, temp_W, heat_W, disp_mm)
-    ident_norm = re.sub(r"[\s\(\)\[\]]+", "_", hdr).strip("_")
+
+    # 1. Inspect any explicit bracketed/parenthesized unit annotation `[...]` / `(...)`:
+    #    EVERY bracketed unit token must be an exact supported absolute temperature scale (K or degC)!
+    bracket_units: list[str] = []
+    for raw_b in _TEMP_CSV_BRACKET_RE.findall(hdr):
+        b_norm = re.sub(r"\s+", "", raw_b).lower()
+        if b_norm in ("k", "kelvin"):
+            bracket_units.append("K")
+        elif b_norm in ("c", "degc", "deg_c", "°c", "celsius"):
+            bracket_units.append("degC")
+        else:
+            raise ValueError(
+                f"Temperature CSV header {hdr!r} in {label} declares unsupported or non-matching "
+                f"unit [{raw_b}] (expected {temp_unit!r})"
+            )
+
+    # Strip bracketed unit annotations before checking base identifier & suffix cues.
+    base_hdr = _TEMP_CSV_BRACKET_RE.sub("", hdr).strip()
+
+    # 2. Check catalog suffix & semantic dimension on identifier-style headers
+    #    (e.g. temp_mK, temp_deltaK, temp_W, heat_W, disp_mm).
+    ident_norm = re.sub(r"[\s\(\)\[\]]+", "_", base_hdr).strip("_")
     if ident_norm:
+        # Reject any catalog suffix other than exact `_K` or `_degC` (catches `_mK`, `_deltaK`, `_W`, etc.!)
+        matched_cat_suf: str | None = None
+        for suf, _dim in units_check._SUFFIX_TO_DIMENSION:
+            if ident_norm.endswith(suf) and len(ident_norm) > len(suf):
+                matched_cat_suf = suf
+                break
+        if matched_cat_suf is None:
+            ident_low = ident_norm.lower()
+            for suf, _dim in units_check._SUFFIX_TO_DIMENSION:
+                if ident_low.endswith(suf.lower()) and len(ident_low) > len(suf):
+                    matched_cat_suf = suf
+                    break
+        if matched_cat_suf is not None and matched_cat_suf not in ("_K", "_degC"):
+            raise ValueError(
+                f"Temperature CSV header {hdr!r} in {label} declares unsupported suffix "
+                f"{matched_cat_suf!r} for --temp-unit {temp_unit!r}"
+            )
+
         inferred_dim, conflict = units_check.infer_metric_dimension(ident_norm)
         if conflict is not None:
             raise ValueError(f"Conflicting temperature CSV header {hdr!r} in {label}: {conflict}")
@@ -1772,11 +1824,23 @@ def _validate_temp_csv_header(temp_hdr: str, *, temp_unit: str, label: str) -> s
                 f"{inferred_dim!r}; expected absolute temperature ({temp_unit})"
             )
 
-    has_degc = bool(_TEMP_CSV_DEGC_RE.search(hdr))
-    has_k = bool(_TEMP_CSV_KELVIN_RE.search(hdr))
-    if has_degc and has_k:
-        raise ValueError(f"Temperature CSV header {hdr!r} in {label} specifies conflicting scales (K and degC)")
-    header_unit = "degC" if has_degc else ("K" if has_k else None)
+    # 3. Reject unsupported temperature prefixes/scales outside brackets (temp_mK, temp_uK, temp_F, etc.)
+    if _TEMP_CSV_UNSUPPORTED_SCALE_RE.search(base_hdr) or _TEMP_CSV_UNSUPPORTED_SCALE_CI_RE.search(base_hdr):
+        raise ValueError(
+            f"Temperature CSV header {hdr!r} in {label} declares an unsupported temperature scale/prefix "
+            f"(expected {temp_unit!r})"
+        )
+
+    found_units: list[str] = list(bracket_units)
+    if _TEMP_CSV_DEGC_RE.search(base_hdr):
+        found_units.append("degC")
+    if _TEMP_CSV_KELVIN_RE.search(base_hdr):
+        found_units.append("K")
+
+    unique_units = sorted(set(found_units))
+    if len(unique_units) > 1:
+        raise ValueError(f"Temperature CSV header {hdr!r} in {label} specifies conflicting scales {unique_units}")
+    header_unit = unique_units[0] if unique_units else None
     if header_unit is not None and header_unit != temp_unit:
         raise ValueError(
             f"Temperature CSV header {hdr!r} in {label} declares scale {header_unit!r}, "

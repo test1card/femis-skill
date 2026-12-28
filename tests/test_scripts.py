@@ -4843,12 +4843,18 @@ def test_astra_triad12_signoff_x1_f1_f2_f3_closed(tmp_path, capsys):
     assert ev_stem["diagnostics"]["err_file_ambiguous"] is False
     assert any(f["role"] == "err" and Path(f["path"]).name == "solve.err" for f in ev_stem["input_files"])
 
-    # --- F3: --temp-table-csv header scale & delta-temperature rejection ---
+    # --- F3: --temp-table-csv header scale, SI-prefix (mK/uK), non-SI (F/R) & delta-temperature rejection ---
     for tag, csv_body, cli_unit in (
         ("deltaK_2col", "node_id,temp_deltaK\n1,28\n2,29\n3,28\n4,29\n", "K"),
         ("deltaC_2col", "node_id,temp_deltaC\n1,28\n2,29\n3,28\n4,29\n", "degC"),
         ("dT_2col", "node_id,dT\n1,28\n2,29\n3,28\n4,29\n", "K"),
         ("deltaK_1col", "temp_deltaK\n28\n29\n28\n29\n", "K"),
+        ("mK_suffix_2col", "node_id,temp_mK\n1,280\n2,290\n3,280\n4,290\n", "K"),
+        ("mK_bracket_2col", "node_id,temperature [mK]\n1,280\n2,290\n3,280\n4,290\n", "K"),
+        ("mK_1col", "temp_mK\n280\n290\n280\n290\n", "K"),
+        ("uK_suffix", "node_id,temp_uK\n1,280\n2,290\n3,280\n4,290\n", "K"),
+        ("F_bracket", "node_id,temp [F]\n1,28\n2,29\n3,28\n4,29\n", "K"),
+        ("degF_suffix", "node_id,temp_degF\n1,28\n2,29\n3,28\n4,29\n", "K"),
         ("degC_vs_K", "node_id,temp_degC\n1,28\n2,29\n3,28\n4,29\n", "K"),
         ("C_vs_K", "node_id,temp_C\n1,28\n2,29\n3,28\n4,29\n", "K"),
         ("K_vs_degC", "node_id,temp_K\n1,28\n2,29\n3,28\n4,29\n", "degC"),
@@ -4860,16 +4866,21 @@ def test_astra_triad12_signoff_x1_f1_f2_f3_closed(tmp_path, capsys):
             extract_solver.extract_solver_evidence(o_f1, unit_system="SI-m", temp_unit=cli_unit, temp_table_csv=cp)
         rc_bad_csv = extract_solver.main([
             str(o_f1), "--unit-system", "SI-m", "--temp-table-csv", str(cp),
-            "--temp-unit", cli_unit, "--t-sink-min", "27", "--t-source-max", "30", "--json",
+            "--temp-unit", cli_unit, "--t-sink-min", "27", "--t-source-max", "300", "--json",
         ])
         assert rc_bad_csv == 2, f"F3 {tag} expected exit 2, got {rc_bad_csv}"
         j_bad_csv = json.loads(capsys.readouterr().out)
         assert j_bad_csv["status"] == "USAGE_ERROR"
 
-    # Matching explicit scale headers and headerless 1-col *VWRITE with explicit --temp-unit MUST PASS!
+    # Matching explicit scale headers, neutral headers, and headerless 1-col *VWRITE MUST PASS!
     for tag, csv_body, cli_unit in (
         ("ok_K", "node_id,temp_K\n1,28\n2,29\n3,28\n4,29\n", "K"),
+        ("ok_bracket_K", "node_id,Temperature [K]\n1,28\n2,29\n3,28\n4,29\n", "K"),
         ("ok_degC", "node_id,temp_degC\n1,28\n2,29\n3,28\n4,29\n", "degC"),
+        ("ok_bracket_degC", "node_id,temperature [degC]\n1,28\n2,29\n3,28\n4,29\n", "degC"),
+        ("ok_neutral_temp", "node_id,temp\n1,28\n2,29\n3,28\n4,29\n", "K"),
+        ("ok_neutral_temperature", "node_id,temperature\n1,28\n2,29\n3,28\n4,29\n", "K"),
+        ("ok_neutral_T", "node_id,T\n1,28\n2,29\n3,28\n4,29\n", "K"),
         ("ok_vwrite", "  0.2800E+02\n  0.2900E+02\n  0.2800E+02\n  0.2900E+02\n", "K"),
     ):
         cp = d_f1 / f"f3_{tag}.csv"
